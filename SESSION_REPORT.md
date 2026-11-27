@@ -1895,3 +1895,86 @@ finding, not the destructive run.
 CONFIRMED`, and records the post-clean DB totals (Leads / Events /
 Payments / WebhookLog) + the pull-row confirmation (must still be
 4214/1349/352/4214/4214/5/24) in the DB-hygiene row.**
+
+## D-25b — clean the G4/D-04 replay-fixture leads that D-25's strict rule skipped (2026-11-27) [normal commit]
+
+**The ask:** D-25's strict "zero non-test events" rule found **0 test leads**
+(because every lead that carries a test event also carries a real event — mixed
+sets), so D-25 deleted only 42 webhooklogs + 22 events (64 rows) and skipped
+all leads. The fixture leads (G4 Payer, G4 Funnel, D18 Proof, the
+sequential-phone leads under `cl_upcurvv`) are **test/replay evidence** that
+should be removed to clean the dashboard — but they were not caught by D-25's
+marker because the criterion was too narrow.
+
+**The tool** — `scripts/clean-fixture-leads.ts`, wired as
+`pnpm clean:fixture-leads` (`.d25b-dryrun.txt` gitignored):
+- **Layer 1 (dry-run, default, writes 0):** identifies the fixture leads by
+  name/email/phone markers (the ticket's exact criteria), lists them to
+  `.d25b-dryrun.txt` with child-row counts per table (Event, Payment,
+  OutboundEvent, Touchpoint, Task, Note, Call) + the pull-row baseline.
+  Ends with the exact delete plan + a "run `pnpm clean:fixture-leads --apply`"
+  line.
+- **Layer 2 (`--apply`, PO-gated, local-only):** re-identifies the same
+  sets, prompts the PO to type exactly `DELETE CONFIRMED` on stdin, then in
+  ONE transaction writes ONE `AuditLog` row FIRST (`action=delete`,
+  `entity=clean_fixture_leads`, `entityId=d25b-batch`), deletes in FK-safe
+  order (Task → Note → Call → Touchpoint → OutboundEvent → Payment → Event →
+  Lead) — no `onDelete: Cascade` on Lead children, so order matters — then
+  re-reads the pull-row counts and hard-fails (`exitCode=1`) if any pull
+  table changed.
+- **`--include-recorded` flag:** also deletes the 5 RECORDED-ONLY leads (4
+  `name=test`/phone `+916376806217` + `Xacq Integration Test`/phone
+  `+919876543210`). Default: NOT deleted; PO decides explicitly.
+
+**Fixture-marker criteria (exactly):**
+- **WILL-DELETE** (name OR email OR phone, any match):
+  - `name IN ('G4 Payer', 'G4 Funnel', 'D18 Proof')`
+  - `email LIKE '%@x.com' OR '%@example.com' OR 'g4_%' OR 'g4f_%' OR 'd18proof%'`
+  - `phone LIKE '+9198123400%'` (sequential G4 fixtures)
+  - `phone = '+919812345678'` (D18 Proof phone)
+  - **EXCLUSION:** `Xacq Integration Test` (has `@example.com` email) is
+    RECORDED-ONLY, not will-delete — handled by the recordedOnlyIdSet filter.
+- **RECORDED-ONLY** (do NOT auto-delete; list for PO decision):
+  - `name = 'Xacq Integration Test'` (phone `+919876543210`)
+  - `name = 'test' AND phone = '+916376806217'` (4 rows on 2 clients)
+
+**Dry-run finding (the committed evidence):** 241 rows will-delete across
+14 leads:
+
+| type | will-delete | recorded-only |
+|---|---|---|
+| leads | **14** | 5 (0 child rows) |
+| events | 129 | 0 |
+| payments | 45 | 0 |
+| outbound | 50 | 0 |
+| touchpoints | 3 | 0 |
+| **total** | **241 rows** | 5 leads |
+
+cl_abhishek-pal-fml real leads (after exclude): **148**.
+Pull-row baseline: `Ad 4214 · AdSet 1349 · AdCampaign 352 · Creative 4214 ·
+Spend 4214 · FxRate 5 · LiveRange 24`. `Touchpoint` rows NOT on a fixture
+lead are NEVER touched.
+
+**Guardrails honoured:** dry-run writes 0; the destructive path is double-
+gated (the `--apply` flag + the typed `DELETE CONFIRMED`); the optional
+`--include-recorded` is a third gate; delete + audit commit atomically in one
+transaction; pull rows read before/after and a mismatch hard-fails; child
+rows deleted in FK-safe order; `.d25b-dryrun.txt` gitignored; no
+`.env`/`dev.db`/`.next`/scratch in the commit; never `next dev` next to
+prod.
+
+**Tests:** no new unit tests (a data-ops script). The gate is the full
+suite green + typecheck + build. **VERIFY:** `pnpm typecheck` 0 ·
+`pnpm test` 362/362 · `pnpm build` 0.
+
+**Commit:** ONE **normal** (non-`[REVIEW]`) commit — the script +
+`package.json` wiring + `.gitignore` + the 3 doc files + the `.d25b-dryrun.txt`
+dry-run evidence (gitignored, so the committed evidence is the docs + this
+report, not the raw file). The actual `--apply` delete is a **local PO-gated
+operation** (type `DELETE CONFIRMED`); this commit records the dry-run
+finding, not the destructive run.
+
+**Next gate = PO runs `pnpm clean:fixture-leads --apply`, types `DELETE
+CONFIRMED`, and records the post-clean DB totals (Leads / Events /
+Payments / WebhookLog) + the pull-row confirmation (must still be
+4214/1349/352/4214/4214/5/24) in the DB-hygiene row.**

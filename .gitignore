@@ -108,3 +108,6 @@ pnpm-debug.log*
 
 # D-25 scratch evidence (clean-test-data dry-run / apply report; distilled findings in DECISIONS D-25)
 .d25-*
+
+# D-25b scratch evidence (clean-fixture-leads dry-run / apply report; distilled findings in DECISIONS D-25b)
+.d25b-*

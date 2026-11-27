@@ -28,6 +28,7 @@
     "webhooks:refresh-url": "tsx scripts/refresh-webhook-urls.ts",
     "webhooks:clear-unsigned": "tsx scripts/unsigned-flexi.ts",
     "backfill:flexi": "tsx scripts/backfill-flexi.ts",
+    "clean:fixture-leads": "tsx scripts/clean-fixture-leads.ts",
     "clean:test-data": "tsx scripts/clean-test-data.ts"
   },
   "engines": {

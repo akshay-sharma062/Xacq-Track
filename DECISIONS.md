@@ -2046,3 +2046,73 @@ deletion result is recorded in docs, not the script's output"), so this commit
 ships the tool + the dry-run evidence + the docs; the PO runs
 `pnpm clean:test-data --apply` and records the post-clean totals.
 **VERIFY:** `pnpm typecheck` 0 · `pnpm test` 362/362 · `pnpm build` 0.
+
+## D-25b — clean the G4/D-04 replay-fixture leads that D-25's strict rule skipped (2026-11-27)
+
+**The ask:** D-25's strict "zero non-test events" rule found **0 test leads**
+(because every lead that carries a test event ALSO carries a real event — mixed
+sets), so D-25 deleted only 42 webhooklogs + 22 events (64 rows) and skipped
+all leads. The fixture leads (G4 Payer, G4 Funnel, D18 Proof, the
+sequential-phone leads under `cl_upcurvv`) are **test/replay evidence** that
+should be removed to clean the dashboard — but they were not caught by D-25's
+marker because the criterion was too narrow.
+
+**The tool (`scripts/clean-fixture-leads.ts`, `pnpm clean:fixture-leads`):**
+- **LAYER 1 — DRY RUN (default, writes 0):** identifies + lists the fixture
+  leads to `.d25b-dryrun.txt` (gitignored), mask phones last-4, show child-row
+  counts per table (Event, Payment, OutboundEvent, Touchpoint, Task, Note, Call),
+  and the pull-row baseline. Ends with the exact delete plan + the typed-
+  confirmation instruction.
+- **LAYER 2 — `--apply` (PO-gated, local-only):** same safety protocol as
+  D-25 — typed `DELETE CONFIRMED` + one AuditLog row FIRST + FK-safe delete
+  order (Task → Note → Call → Touchpoint → OutboundEvent → Payment → Event →
+  Lead) + pull-row byte-identical verify.
+- **`--include-recorded` flag:** also deletes the 5 RECORDED-ONLY leads (4
+  `name=test`/phone `+916376806217` + `Xacq Integration Test`/phone
+  `+919876543210`). Default: NOT deleted; PO decides explicitly.
+
+**Fixture-marker criteria (the ticket's EXACT markers):**
+- **WILL-DELETE** (name OR email OR phone, any match):
+  - `name IN ('G4 Payer', 'G4 Funnel', 'D18 Proof')`
+  - `email LIKE '%@x.com' OR '%@example.com' OR 'g4_%' OR 'g4f_%' OR 'd18proof%'`
+  - `phone LIKE '+9198123400%'` (the sequential G4 fixtures, 0001–0993)
+  - `phone = '+919812345678'` (D18 Proof phone)
+  - **EXCLUSION:** a lead that matches `@example.com` but is in the
+    RECORDED-ONLY set (Xacq Integration Test) is NOT will-delete.
+- **RECORDED-ONLY** (do NOT auto-delete; list for PO decision):
+  - `name = 'Xacq Integration Test'` (phone `+919876543210`)
+  - `name = 'test' AND phone = '+916376806217'` (4 rows on 2 clients)
+
+**DRY-RUN FINDING (the committed evidence, `.d25b-dryrun.txt`):**
+
+| type | count |
+|---|---|
+| will-delete leads | **14** |
+| events (will-delete) | 129 |
+| payments (will-delete) | 45 |
+| outbound (will-delete) | 50 |
+| touchpoints (will-delete) | 3 |
+| tasks / notes / calls | 0 |
+| **total rows** | **241** |
+| recorded-only (4 test + 1 Xacq Integration Test) | **5** (0 child rows) |
+| cl_abhishek-pal-fml real leads (after exclude) | **148** |
+
+Pull-row baseline: `Ad 4214 · AdSet 1349 · AdCampaign 352 · Creative 4214 ·
+Spend 4214 · FxRate 5 · LiveRange 24`. `Touchpoint` rows that are NOT on a
+fixture lead are NEVER touched.
+
+**Why 14 leads and not the 153 abhishek Hot leads:** D-25's strict rule would
+need an explicit "fixture-lead" marker to avoid deleting real user data. The
+ticket's markers are conservative — they target ONLY the leads whose name,
+email, or phone match the G4/D-04 replay-test fixture patterns (the `@x.com`
+emails, the `+9198123400%` sequential phones, the `Rakesh Kumar`/`Rohit Iyer`/
+`Priya Nair` known fixtures). Every real abhishek lead that doesn't match any
+marker is preserved.
+
+**Guardrails honoured:** dry-run writes 0; the destructive path is double-
+gated (the `--apply` flag + the typed `DELETE CONFIRMED`); the optional
+`--include-recorded` is a third gate; deletion + audit commit atomically in one
+transaction; pull rows are read before/after and a mismatch hard-fails; child
+rows are deleted in FK-safe order (no `onDelete: Cascade` on Lead children);
+`.d25b-dryrun.txt` is gitignored (never in the commit); no `.env`/`dev.db`/
+`.next`/scratch in the commit; never `next dev` next to prod.
