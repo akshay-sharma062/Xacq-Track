@@ -21,6 +21,7 @@ const NAV: Item[] = [
   { href: "/flexi-leads", label: "Flexi Leads", section: "Leads" },
   { href: "/tagmango-leads", label: "TagMango Leads", section: "Leads" },
   { href: "/cashfree-leads", label: "CashFree Leads", section: "Leads" },
+  { href: "/lovable-leads", label: "Lovable Leads", section: "Leads" },
 
   // ── Meta Data (section header; /meta page exists for pull + CAPI) ───
   { section: "Meta Data", label: "", href: "#" } as unknown as Item,
@@ -39,10 +40,13 @@ const NAV: Item[] = [
   { section: "IP Tracker", label: "", href: "#" } as unknown as Item,
   { href: "/device-track", label: "IP Tracker", section: "IP Tracker" },
 
+  // ── Admin ───────────────────────────────────────────────────────────
+  { section: "Admin", label: "", href: "#" } as unknown as Item,
+  { href: "/admin", label: "Team & roles", section: "Admin" },
+  { href: "/audit", label: "Audit log", section: "Admin" },
+
   // ── Settings ────────────────────────────────────────────────────────
   { section: "Settings", label: "", href: "#" } as unknown as Item,
-  { href: "/admin", label: "Team & roles", section: "Settings" },
-  { href: "/audit", label: "Audit log", section: "Settings" },
   { href: "/settings", label: "Settings", section: "Settings" },
 ];
 
