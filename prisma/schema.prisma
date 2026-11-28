@@ -552,6 +552,8 @@ model User {
   clientAccess String // JSON array of client ids; empty = all in workspace
   phoneMask   Boolean @default(true) // if true, this role only sees last-4
   twoFactor   Boolean @default(false)
+  // D-26: bcrypt password hash; null = password-less user (DEMO_USER / dev persona).
+  passwordHash String?
 
   leads     Lead[]
   tasks     Task[]
