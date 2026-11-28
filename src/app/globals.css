@@ -272,6 +272,10 @@ input::placeholder { color: var(--faint); }
 }
 
 /* D-26: Login page styles (dark theme matching Xacqora Track) */
+.login-body {
+  margin: 0;
+  background: var(--bg);
+}
 .login-page {
   min-height: 100vh;
   display: block;
@@ -421,14 +425,3 @@ input::placeholder { color: var(--faint); }
   margin-top: 4px;
 }
 
-/* Remove sidebar from login page (login-page is the full-page wrapper) */
-.login-page .sidebar,
-.login-page .main {
-  display: none;
-}
-
-/* Override layout for login — the .app container normally has a grid,
-   so we reset that when the body is on the login page. */
-body:has(.login-page) .app {
-  display: block;
-}
