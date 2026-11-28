@@ -91,7 +91,8 @@ export interface PlatformLeadsReport {
   totalReceipts: number; // all platform receipts in the client set (pre-filter)
   last24h: number; // kept receipts in the last 24 h
   uniqueLeads: number; // distinct ingested leads among the kept rows
-  unmatched: number; // kept receipts with no ad-account attribution (0 when filtered)
+  unmatched: number; // kept (visible) unmatched receipts (0 when filtered out)
+  unmatchedHidden: number; // unmatched rows hidden by hideUnmatched filter
   lastReceivedAt: string | null; // newest kept receipt (the "data as of" stamp)
 }
 
@@ -408,16 +409,18 @@ export interface PlatformLeadsOptions {
   adAccountId?: string; // internal AdAccount.id (when ?adAccount= is set)
   session: Session; // for phone masking (spec 5.10)
   limit?: number; // max receipts, default 200
+  hideUnmatched?: boolean; // default true for cashfree, false for others
 }
 
 export async function platformLeadsReport(
   prisma: PrismaClient,
   opts: PlatformLeadsOptions,
 ): Promise<PlatformLeadsReport> {
-  const empty: PlatformLeadsReport = { rows: [], totalReceipts: 0, last24h: 0, uniqueLeads: 0, unmatched: 0, lastReceivedAt: null };
+  const empty: PlatformLeadsReport = { rows: [], totalReceipts: 0, last24h: 0, uniqueLeads: 0, unmatched: 0, unmatchedHidden: 0, lastReceivedAt: null };
   if (opts.clientIds.length === 0) return empty;
   const spec = PLATFORM_SPECS[opts.platform];
   const limit = opts.limit ?? 200;
+  const hideUnmatched = opts.hideUnmatched ?? opts.platform === "cashfree";
   const { clientIds, session } = opts;
 
   // --- Meta id → ad account (the UTM match key): ad-set / ad / campaign ids
@@ -630,13 +633,23 @@ export async function platformLeadsReport(
   const kept = opts.adAccountId
     ? rows.filter((r) => r.adAccount?.id === opts.adAccountId) // unmatched drops
     : rows;
+
+  // D-27: hideUnmatched — exclude unmatched/organic rows from the table
+  // (CashFree default), but keep their count visible in the KPI.
+  const unmatchedRows = kept.filter((r) => r.attribution === "unmatched");
+  const visibleRows = hideUnmatched
+    ? kept.filter((r) => r.attribution !== "unmatched")
+    : kept;
+  const unmatchedHidden = unmatchedRows.length;
+
   const dayAgo = Date.now() - 86_400_000;
   return {
-    rows: kept,
+    rows: visibleRows,
     totalReceipts,
-    last24h: kept.filter((r) => new Date(r.receivedAt).getTime() >= dayAgo).length,
-    uniqueLeads: new Set(kept.map((r) => r.lead?.id).filter(Boolean)).size,
-    unmatched: opts.adAccountId ? 0 : kept.filter((r) => r.attribution === "unmatched").length,
-    lastReceivedAt: kept[0]?.receivedAt ?? null,
+    last24h: visibleRows.filter((r) => new Date(r.receivedAt).getTime() >= dayAgo).length,
+    uniqueLeads: new Set(visibleRows.map((r) => r.lead?.id).filter(Boolean)).size,
+    unmatched: unmatchedRows.length, // always show full unmatched count in KPI
+    unmatchedHidden,
+    lastReceivedAt: visibleRows[0]?.receivedAt ?? null,
   };
 }

@@ -274,7 +274,7 @@ input::placeholder { color: var(--faint); }
 /* D-26: Login page styles (dark theme matching Xacqora Track) */
 .login-page {
   min-height: 100vh;
-  display: block;
+  display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg);

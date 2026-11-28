@@ -37,7 +37,8 @@ export const PLATFORM_LEADS_META: Record<
 };
 
 /** The single reusable screen body. `sp` = the page's `qs(searchParams)`
- *  (so ?client= / ?adAccount= ride the Topbar's existing dropdowns). */
+ *  (so ?client= / ?adAccount= ride the Topbar's existing dropdowns).
+ *  ?showUnmatched=1 overrides the per-platform default hideUnmatched. */
 export async function PlatformLeadsView({
   platform,
   sp,
@@ -69,11 +70,20 @@ export async function PlatformLeadsView({
     ? await resolveAdAccountIdInSet(prisma, clientSet, sp.adAccount)
     : await resolveAdAccountId(prisma, clientSet[0], sp.adAccount);
 
+  // D-27: hideUnmatched defaults to true for CashFree, false for others.
+  // ?showUnmatched=1 overrides (forces show); ?showUnmatched=0 forces hide.
+  const showUnmatchedParam = sp.showUnmatched;
+  const defaultHide = platform === "cashfree";
+  const hideUnmatched = showUnmatchedParam
+    ? showUnmatchedParam !== "1"
+    : defaultHide;
+
   const rep = await platformLeadsReport(prisma, {
     platform,
     clientIds: clientSet,
     adAccountId,
     session: s,
+    hideUnmatched,
   });
 
   // Any receipts at all in the client set (to split the two empty states).
@@ -117,6 +127,26 @@ export async function PlatformLeadsView({
       </div>
 
       <div className="card">
+        {/* D-27: toggle unmatched visibility (hidden = default for CashFree) */}
+        <form method="get" style={{ marginBottom: 10 }}>
+          {Object.entries(sp)
+            .filter(([k]) => k !== "showUnmatched")
+            .map(([k, v]) => (
+              <input key={k} type="hidden" name={k} value={(v as string) || ""} />
+            ))}
+          <input type="hidden" name="showUnmatched" value={hideUnmatched ? "0" : "1"} />
+          <button type="submit" className="demo-link" style={{ fontSize: 12, marginRight: 8 }}>
+            {hideUnmatched
+              ? `Show unmatched (${rep.unmatchedHidden} hidden)`
+              : "Hide unmatched"}
+          </button>
+          {rep.unmatchedHidden > 0 && !hideUnmatched && (
+            <span className="faint" style={{ fontSize: 11 }}>
+              ({rep.unmatchedHidden} unmatched receipts hidden from view)
+            </span>
+          )}
+        </form>
+
         <table className="tbl">
           <thead>
             <tr>
@@ -150,9 +180,11 @@ export async function PlatformLeadsView({
             {rep.rows.length === 0 && anyReceipts && (
               <tr>
                 <td colSpan={7} className="empty">
-                  No receipts match this ad-account filter — some may be
-                  unmatched/organic ({rep.unmatched} total, not shown while
-                  filtered).
+                  {rep.unmatchedHidden > 0 ? (
+                    <>All {rep.unmatchedHidden} receipt{rep.unmatchedHidden > 1 ? "s are" : " is"} unmatched/organic (hidden by default — use the toggle above to show them).</>
+                  ) : (
+                    <>No receipts match this ad-account filter.</>
+                  )}
                 </td>
               </tr>
             )}
