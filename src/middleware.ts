@@ -10,9 +10,11 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Allow the login page without a session.
-  if (PUBLIC_PATHS.has(pathname) || pathname === "/favicon.ico") {
-    return NextResponse.next();
+  // Allow the login page without a session — flag the layout to skip the app shell.
+  if (PUBLIC_PATHS.has(pathname)) {
+    const res = NextResponse.next();
+    res.headers.set("x-login-page", "1");
+    return res;
   }
 
   // Check for session cookie.
