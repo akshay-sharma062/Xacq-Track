@@ -11,29 +11,39 @@ interface Item {
 }
 
 const NAV: Item[] = [
-  { section: "Overview", label: "", href: "#", dot: undefined } as unknown as Item,
+  // ── Overview ────────────────────────────────────────────────────────
+  { section: "Overview", label: "", href: "#" } as unknown as Item,
   { href: "/", label: "Dashboard", section: "Overview" },
-  { section: "Leads", label: "", href: "#", dot: undefined } as unknown as Item,
+
+  // ── Leads ───────────────────────────────────────────────────────────
+  { section: "Leads", label: "", href: "#" } as unknown as Item,
   { href: "/leads", label: "Lead list", section: "Leads" },
-  { href: "/pipeline", label: "Pipeline", section: "Leads", dot: "var(--accent)" },
-  { href: "/duplicates", label: "Duplicates", section: "Leads", dot: "var(--warn)" },
-  { section: "Reports", label: "", href: "#", dot: undefined } as unknown as Item,
-  { href: "/reports", label: "Reports", section: "Reports" },
-  { href: "/flexi-leads", label: "Flexi Leads", section: "Reports" },
-  { href: "/lovable-leads", label: "Lovable Leads", section: "Reports" },
-  { href: "/tagmango-leads", label: "TagMango Leads", section: "Reports" },
-  { href: "/cashfree-leads", label: "CashFree Leads", section: "Reports" },
-  { section: "Integrations", label: "", href: "#", dot: undefined } as unknown as Item,
+  { href: "/flexi-leads", label: "Flexi Leads", section: "Leads" },
+  { href: "/tagmango-leads", label: "TagMango Leads", section: "Leads" },
+  { href: "/cashfree-leads", label: "CashFree Leads", section: "Leads" },
+
+  // ── Meta Data (section header; /meta page exists for pull + CAPI) ───
+  { section: "Meta Data", label: "", href: "#" } as unknown as Item,
+
+  // ── Data ────────────────────────────────────────────────────────────
+  { section: "Data", label: "", href: "#" } as unknown as Item,
+  { href: "/import", label: "CSV import", section: "Data" },
+
+  // ── Integrations ────────────────────────────────────────────────────
+  { section: "Integrations", label: "", href: "#" } as unknown as Item,
   { href: "/integrations", label: "Integrations hub", section: "Integrations" },
   { href: "/meta", label: "Meta pull + CAPI", section: "Integrations" },
-  { section: "Data", label: "", href: "#", dot: undefined } as unknown as Item,
-  { href: "/import", label: "CSV import", section: "Data" },
-  { section: "Admin", label: "", href: "#", dot: undefined } as unknown as Item,
-  { href: "/admin", label: "Team & roles", section: "Admin" },
-  { href: "/audit", label: "Audit log", section: "Admin" },
-  { href: "/settings", label: "Settings", section: "Admin" },
-  { href: "/admin/integrations", label: "Webhooks & API keys", section: "Admin" },
-  { href: "/device-track", label: "Device Track", section: "Admin" },
+  { href: "/admin/integrations", label: "Webhooks & API keys", section: "Integrations" },
+
+  // ── IP Tracker (/device-track page exists) ──────────────────────────
+  { section: "IP Tracker", label: "", href: "#" } as unknown as Item,
+  { href: "/device-track", label: "IP Tracker", section: "IP Tracker" },
+
+  // ── Settings ────────────────────────────────────────────────────────
+  { section: "Settings", label: "", href: "#" } as unknown as Item,
+  { href: "/admin", label: "Team & roles", section: "Settings" },
+  { href: "/audit", label: "Audit log", section: "Settings" },
+  { href: "/settings", label: "Settings", section: "Settings" },
 ];
 
 export function Sidebar({ workspace }: { workspace: string }) {
