@@ -30,7 +30,9 @@
     "backfill:flexi": "tsx scripts/backfill-flexi.ts",
     "clean:fixture-leads": "tsx scripts/clean-fixture-leads.ts",
     "clean:test-data": "tsx scripts/clean-test-data.ts",
-    "set-password": "tsx scripts/set-password.ts"
+    "set-password": "tsx scripts/set-password.ts",
+    "tunnel:point": "powershell -ExecutionPolicy Bypass -File scripts/point-tunnel.ps1",
+    "tunnel:start": "cloudflared tunnel --url http://localhost:3000"
   },
   "engines": {
     "node": ">=22"

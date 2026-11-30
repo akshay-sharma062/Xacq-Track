@@ -2293,6 +2293,91 @@ at the live `cmwvtrsn70011izp8r2m99eru` inboundUrl, events =
 Webhook" / drive one REAL test payment (with UTM for attribution) → a receipt
 lands in `/cashfree-leads` with phone/email/amount/UTM/ad account +
 `lastReceivedAt` moving. If it still "verification failed", the NEWEST
-`WebhookLog` row's `cf-signature` header is the capture that lets D-31
+`WebhookLog` row's `cf-signature` header is the capture that lets a follow-up
 **tighten** `verify()` to the exact scheme (confirm `parse()` against the real
 body).
+
+---
+
+## D-31 — CloudFlare quick-tunnel self-heal: one command re-points + verifies every webhook / .env / dashboard URL (2026-11-30)
+
+**The problem (inherent to FREE quick tunnels, not an app bug):**
+`cloudflared tunnel --url http://localhost:3000` hands out a FREE
+`*.trycloudflare.com` subdomain that **ROTATES on every cloudflared restart,
+machine reboot, or crash**. Three places all remember ONE specific subdomain
+string: (1) `.env` `PUBLIC_BASE_URL`, (2) every active
+`WebhookEndpoint.inboundUrl` (6 rows), and (3) the URL pasted into the
+CashFree dashboard (Cracckify + test). The moment the tunnel rotates, all
+three point at a **dead subdomain** → external providers hit that host →
+Cloudflare returns HTTP 404 ("…trycloudflare.com page can't be found") →
+CashFree shows "no received events". A brand-new subdomain can ALSO 404 for a
+few minutes even while cloudflared is running, because the Cloudflare edge is
+still propagating the new name. D-29/D-30 are FINE — the verified CashFree
+event lands a receipt locally; the CLOUDFLARE LAYER is what breaks.
+
+**The self-heal (`scripts/point-tunnel.ps1`, `pnpm tunnel:point` /
+`pnpm tunnel:start`):** ONE repeatable command that, on every rotation /
+reboot, re-syncs all three places to the current live host and proves it is
+reachable:
+- **no-arg (full auto):** stop any running cloudflared, start a fresh quick
+  tunnel, capture the free URL it prints (poll both the stdout + stderr logs),
+  then re-point.
+- **`<LIVE-HOST>` arg (manual):** re-point everything at a host you already
+  see running (no new tunnel started).
+
+Both modes end the same way: (1) update `.env` `PUBLIC_BASE_URL` in place
+(all other `.env` keys untouched), (2) re-point every ACTIVE
+`WebhookEndpoint.inboundUrl` via `pnpm webhooks:refresh-url <host>` (explicit
+base; **idempotent**), (3) verify reachability (`GET {host}/xt.js` until 200,
+retrying for the edge-propagation lag), (4) print the fresh dashboard URLs to
+paste (CashFree Cracckify + test, and a pointer to the full 6-row list).
+
+**Within quick-tunnel this is a SELF-HEAL loop, not a permanent fixed URL.**
+A stable non-rotating host still needs a registered domain (a NAMED tunnel)
+or Vercel (G10).
+
+**Two Windows/PowerShell fixes applied to the ticket's verbatim script (the
+flow is otherwise unchanged):**
+- `Start-Process -RedirectStandardOutput/-RedirectStandardError` **cannot point
+  both at the same file** (throws on Windows) — split into
+  `cloudflared-quick.out.log` + `.err.log`, and poll **both** (cloudflared
+  prints the free URL to **stderr**).
+- `[System.IO.File]::ReadAllText` takes an **exclusive** read handle and fails
+  while cloudflared is still writing the redirect file — the log reader now
+  opens it with `[System.IO.FileShare]::ReadWrite` so the poll loop can read
+  the in-flight file.
+
+**Verified (this session):**
+- **Run 1 (auto, fresh tunnel):** new host `attend-barely-mounting-sticky` →
+  `.env` re-pointed + **all 6 active DB rows updated (`updated=6 unchanged=0`)**;
+  reachability loop retried through the Cloudflare edge 404 lag (30 attempts,
+  the documented "wait a couple of minutes" case for a brand-new subdomain);
+  the dashboard URLs printed.
+- **Run 2 (idempotency, `pnpm tunnel:point <same-host>`):** `updated=0
+  unchanged=6` — re-pointing at the same host changes nothing. A standalone
+  `pnpm webhooks:refresh-url <same-host>` re-run: `updated=0 unchanged=6`,
+  no errors.
+- prod still healthy: `GET localhost:3000/xt.js` → 200 (the external 404 is
+  edge-lag, not an app fault).
+- `powershell ... ParseFile` on `scripts/point-tunnel.ps1` → **PARSE CLEAN
+  (0 errors)**; `Get-Command .\scripts\point-tunnel.ps1` resolves it as an
+  `ExternalScript`.
+
+**Guardrails honoured:** the committed `.ps1` is the self-heal (no secrets, no
+`.env` value in it — it READS `.env` at runtime); the `.env` edit is local-only
+(gitignored, never committed); no `dev.db`/`.next`/scratch in the commit;
+never `next dev` next to prod. The transient `prisma: "Response from the
+Engine was empty"` seen in one run was a `$disconnect()` teardown race in the
+standalone D-13a refresh script (not touched by D-31) and did not recur on a
+clean re-run.
+
+**Permanent fix (documented, NOT built — the named-tunnel path, for a future
+session once the PO gets a domain):**
+1. Add a domain to the CloudFlare account (DNS) — or buy one.
+2. `cloudflared tunnel login` → `cloudflared tunnel create xacqora-track`
+   (id) → `cloudflared tunnel route-dns xacqora-track.xaccq-track.com <id>` →
+   `cloudflared tunnel run xacqora-track` (fixed, no rotation).
+3. Set `.env` `PUBLIC_BASE_URL` to `https://xacqora-track.xaccq-track.com`,
+   run `pnpm tunnel:point` once, and the CashFree URL stops rotating.
+   (The named tunnel `xacqora-prod` already exists but its DNS did not
+   resolve because `xaccq-track.com` is not registered in the account.)

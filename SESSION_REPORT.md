@@ -2133,3 +2133,82 @@ the capture that lets **D-31 tighten** verify() to the exact scheme.
 **Commit:** TWO `[REVIEW]` commits (A: adapter + tests + 3 docs; B: doc +
 re-point note — `.env` local-only) + one small companion commit for the D-27
 test-route `rawBody` fix. No `.env`/`dev.db`/`.next`/scratch in any commit.
+
+---
+
+## D-31 — CloudFlare quick-tunnel self-heal: one command re-points + verifies every webhook / .env / dashboard URL (2026-11-30) [REVIEW]
+
+**The ask (inherent to FREE quick tunnels, NOT an app bug):**
+`cloudflared tunnel --url http://localhost:3000` hands out a FREE
+`*.trycloudflare.com` subdomain that **ROTATES on every cloudflared restart /
+machine reboot / crash**. Three places all remember ONE subdomain string:
+(1) `.env` `PUBLIC_BASE_URL`, (2) every active `WebhookEndpoint.inboundUrl`
+(6 rows), and (3) the URL pasted into the CashFree dashboard (Cracckify +
+test). The moment the tunnel rotates, all three point at a **dead
+subdomain** → external providers hit that host → Cloudflare returns HTTP 404
+("…trycloudflare.com page can't be found") → CashFree shows "no received
+events". A brand-new subdomain can also 404 for a few minutes even while
+cloudflared runs (the Cloudflare edge is still propagating the new name).
+D-29/D-30 are fine — a verified CashFree event lands a receipt locally; the
+CLOUDFLARE LAYER is what breaks.
+
+**The fix (`scripts/point-tunnel.ps1` + `package.json`):** ONE repeatable
+command that, on every rotation / reboot, re-syncs all three places to the
+current live host and proves it is reachable:
+- `pnpm tunnel:point` (no arg) — start a FRESH cloudflared quick tunnel,
+  capture the free URL it prints, then re-point.
+- `pnpm tunnel:point <LIVE-HOST>` — re-point everything at a host you already
+  see running (no new tunnel started).
+- `pnpm tunnel:start` — just start a quick tunnel (prints the URL).
+
+Both point modes end the same way: (1) update `.env` `PUBLIC_BASE_URL` in
+place (all other keys untouched), (2) re-point every ACTIVE
+`WebhookEndpoint.inboundUrl` via `pnpm webhooks:refresh-url <host>` (explicit
+base; **idempotent**), (3) verify reachability (`GET {host}/xt.js` until 200,
+retrying for the edge-propagation lag), (4) print the fresh dashboard URLs to
+paste (CashFree Cracckify + test, plus a pointer to the full 6-row list).
+**Within quick-tunnel this is a SELF-HEAL loop, not a permanent fixed URL**
+(a stable host still needs a registered domain / named tunnel or Vercel G10 —
+documented at the end of the ticket).
+
+**Two Windows/PowerShell fixes applied to the ticket's verbatim script
+(flow otherwise unchanged):**
+- `Start-Process -RedirectStandardOutput/-RedirectStandardError` cannot point
+  both at the same file (throws on Windows) — split into
+  `cloudflared-quick.out.log` + `.err.log`, poll BOTH (cloudflared prints the
+  free URL to **stderr**).
+- `[System.IO.File]::ReadAllText` takes an exclusive read handle and fails
+  while cloudflared is still writing the redirect file — the log reader now
+  opens it with `[System.IO.FileShare]::ReadWrite`.
+
+**Verified (this session):**
+- **Run 1 (auto, fresh tunnel):** new host `attend-barely-mounting-sticky` →
+  `.env` re-pointed + **all 6 active DB rows updated (`updated=6
+  unchanged=0`)**; the reachability loop retried through the Cloudflare edge
+  404 lag (30 attempts — the documented "wait a couple of minutes" case for a
+  brand-new subdomain); the dashboard URLs printed.
+- **Run 2 (idempotency, `pnpm tunnel:point <same-host>`):** `updated=0
+  unchanged=6` — re-pointing at the same host changes nothing. A standalone
+  `pnpm webhooks:refresh-url <same-host>` re-run: `updated=0 unchanged=6`,
+  no errors.
+- prod still healthy: `GET localhost:3000/xt.js` → 200 (the external 404 is
+  edge-lag, not an app fault).
+- `powershell` `ParseFile` on `scripts/point-tunnel.ps1` → **PARSE CLEAN
+  (0 errors)**; `Get-Command` resolves it as an `ExternalScript`.
+
+**Note:** the PO ran PART C (a real CashFree payment) on an OLD subdomain —
+the receipt landed locally as "failed: webhook secret mismatch" because that
+subdomain's cloudflared had died (the 404 was Cloudflare's edge, not our
+code). The PO then ran `pnpm tunnel:point` themselves; the next live event
+will confirm the D-30 adapter end-to-end. If the D-30 tolerant `verify()`
+still rejects a real event, D-31's capture (the newest `WebhookLog`'s
+`cf-signature`) tightens it.
+
+**Gate (A5):** `pnpm typecheck` 0 · `pnpm build` 0 · `pnpm test` green
+(the `.ps1` is not typechecked by tsc — confirmed syntactically valid
+PowerShell via `ParseFile`, 0 errors). No `.env`/`dev.db`/`.next`/scratch in
+the commit (the `.env` edit is local-only, gitignored).
+
+**Commit:** ONE `[REVIEW]` commit — `scripts/point-tunnel.ps1` +
+`package.json` (the two script entries) + DECISIONS.md D-31 + this report +
+GOLIVE_STATUS.md. No `.env`/`dev.db`/`.next`/scratch.
