@@ -1978,3 +1978,54 @@ finding, not the destructive run.
 CONFIRMED`, and records the post-clean DB totals (Leads / Events /
 Payments / WebhookLog) + the pull-row confirmation (must still be
 4214/1349/352/4214/4214/5/24) in the DB-hygiene row.**
+
+---
+
+## D-29 — auth middleware was 307-redirecting the PUBLIC ingress routes to /login (2026-11-30) [REVIEW]
+
+**The ask (production-breaking, root-caused on the live host):** CashFree's
+webhook "Test & Edit URL" returned **HTTP 307** and no provider events landed.
+`src/middleware.ts` (added in D-26) protected ALL routes; its public allowlist
+was only `/login`, `/api/auth/*`, `/favicon.ico` — so every other path,
+including the public ingress endpoints, 307-redirected to `/login` without a
+cookie. `curl /xt.js` → 307. Consequence: external providers (CashFree,
+FlexiFunnels, Lovable, Pabbly, Razorpay, TagMango), the `xt.js` cross-origin
+POST to `/api/ingest`, and the device-tracker POST to `/api/tracker/ingest`
+ALL got 307 → no webhook events ever landed, tracking scripts never loaded.
+
+**The fix (`src/middleware.ts` only):** a small prefix/exact-match helper lets
+the public ingress surface through WITHOUT a cookie:
+
+- EXACT: `/login`, `/xt.js`, `/tracker.js`, `/_next/static`, `/_next/image`,
+  `/_next/data`
+- PREFIX: `/api/auth`, `/api/webhooks`, `/api/ingest`, `/api/tracker/ingest`
+
+A bare `"/"` is **never** an entry (it would open the whole app).
+`xt.js` / `tracker.js` / `_next/*` are also excluded from the matcher outright
+(static assets), so they never reach the auth logic. Every app screen
+(`/`, `/leads`, `/cashfree-leads`, `/admin`, `/reports`) still 307-redirects.
+Per-route security is untouched: the webhook routes still run signature/
+secret verify + per-conn rate limit; `/api/ingest` still enforces the ingest
+token; `/api/tracker/ingest` still enforces its per-project limit. An
+unauthenticated caller now gets a real HTTP answer (bad signature → 502, bad
+token → 401/403), not a 307.
+
+**Why it does NOT weaken auth:** the ticket's guardrail — "opening the path
+does NOT weaken per-connection auth" — holds because middleware only decides
+*whether the route is reached*; verification is inside the route. The D-13
+per-connection secret + D-18 unsigned path + CashFree `cf-signature` HMAC all
+still run after the middleware lets the request through.
+
+**Verified (live, no cookie):** `GET /xt.js` → 200 · `GET /tracker.js` → 200 ·
+`GET /api/webhooks/cashfree` → 200 (NOT 307) · `GET /api/ingest` → 405 ·
+`GET /api/tracker/ingest` → 405 · `GET /api/auth/login` → 405. Protected:
+`GET /leads` → 307→/login · `GET /` → 307→/login · `GET /admin` →
+307→/login · `GET /login` → 200. CashFree end-to-end: a **signed** test POST
+to `POST /api/webhooks/cashfree?client=cl_fml-new&conn=<id>` with no cookie →
+**HTTP 200, `status:"processed"`, 1 event + 1 lead** (the 307 is gone and
+signature verify still runs). `pnpm typecheck` 0 · `pnpm build` 0.
+
+**Commit:** ONE `[REVIEW]` commit — `src/middleware.ts` + DECISIONS.md D-29 +
+this report. No `.env`/`dev.db`/`.next`/scratch. Next gate = PO points the
+CashFree dashboard webhook URL at the live ingress and drives one real
+payment → a receipt lands in `/cashfree-leads` with UTM + ad account.

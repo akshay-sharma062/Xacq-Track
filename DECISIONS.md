@@ -2116,3 +2116,66 @@ transaction; pull rows are read before/after and a mismatch hard-fails; child
 rows are deleted in FK-safe order (no `onDelete: Cascade` on Lead children);
 `.d25b-dryrun.txt` is gitignored (never in the commit); no `.env`/`dev.db`/
 `.next`/scratch in the commit; never `next dev` next to prod.
+
+---
+
+## D-29 — auth middleware was 307-redirecting the PUBLIC ingress routes to /login (2026-11-30)
+
+**The bug (production-breaking, root-caused on the live host):** D-26 added
+`src/middleware.ts` protecting ALL routes. Its public allowlist was only
+`/login`, `/api/auth/*`, `/favicon.ico` — so EVERY other path, including the
+public ingress endpoints, got `NextResponse.redirect("/login")` (HTTP 307)
+whenever there was no `xacqora_user` cookie. Verified live:
+`curl /xt.js` → 307. The consequence: external providers (CashFree,
+FlexiFunnels, Lovable, Pabbly, Razorpay, TagMango), the cross-origin `xt.js`
+POST to `/api/ingest`, and the device-tracker POST to `/api/tracker/ingest`
+ALL received a 307 — so **no webhook events ever landed** and the tracking
+scripts never loaded. This is why the CashFree "Test & Edit URL" returned 307
+twice and `/cashfree-leads` showed "no received events" (the receipts that did
+appear were the G4 replay rows, not live provider traffic).
+
+**The fix (`src/middleware.ts`): expand the public ingress allowlist.** The
+paths that EXTERNAL providers / third-party pages / browser scripts hit (not
+our logged-in users) are now let through WITHOUT an auth cookie, via a small
+prefix/exact-match helper:
+
+- **EXACT**: `/login`, `/xt.js`, `/tracker.js`, `/_next/static`,
+  `/_next/image`, `/_next/data`
+- **PREFIX**: `/api/auth`, `/api/webhooks`, `/api/ingest`,
+  `/api/tracker/ingest`
+
+Deliberate guardrail: a bare `"/"` is **never** an allowlist entry (it would
+match every path and silently open the whole app). Only the specific API
+families above are public; every other app screen (`/`, `/leads`,
+`/cashfree-leads`, `/admin`, `/reports`, …) still 307-redirects to `/login`
+when unauthenticated. The `xt.js` / `tracker.js` / `_next/*` static files are
+also excluded from the middleware matcher outright (they're static assets), so
+they never even reach the auth logic.
+
+**Why this does NOT weaken auth:** opening the path in the middleware does
+not touch per-route security. `/api/webhooks/[platform]` still runs the
+platform adapter's signature / shared-secret verification (CashFree
+`cf-signature` HMAC, Razorpay `x-razorpay-signature`, D-13 per-connection
+secret, D-18 unsigned platform) and the per-conn rate limit; `/api/ingest`
+still enforces the ingest token + rate limit; `/api/tracker/ingest` still
+enforces its per-project rate limit. An unauthenticated caller reaching the
+route still gets rejected (bad signature → 502, bad token → 401/403) — they
+simply get a real HTTP answer instead of a 307 to a login page.
+
+**Verified (live, no cookie):** `GET /xt.js` → **200**; `GET /tracker.js` →
+**200**; `GET /api/webhooks/cashfree` → **200** (no body, NOT 307);
+`GET /api/ingest` → 405 (route exists, method not allowed, NOT 307);
+`GET /api/tracker/ingest` → 405; `GET /api/auth/login` → 405. Protected:
+`GET /leads` → **307 → /login**; `GET /` → **307 → /login**; `GET /admin` →
+**307 → /login**; `GET /login` → 200. CashFree end-to-end: a **signed** test
+POST to `POST /api/webhooks/cashfree?client=cl_fml-new&conn=<id>` with no
+auth cookie → **HTTP 200, `status:"processed"`, 1 event + 1 lead** (the 307
+is gone and per-connection signature verify still runs). `pnpm typecheck` 0 ·
+`pnpm build` 0.
+
+**Guardrails honoured:** only `src/middleware.ts` changed (plus docs);
+`src/lib/session.ts` / `api-utils.ts` session resolution is untouched; no
+`.env`/`dev.db`/`.next`/scratch in the commit; never `next dev` next to prod.
+The CashFree signing-secret vs API-secret distinction stands (D-27): the
+webhook verifies against the per-CONNECTION `endpointSecret`, not the `.env`
+key.
