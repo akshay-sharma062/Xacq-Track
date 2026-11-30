@@ -147,7 +147,7 @@ afterAll(async () => {
 describe("D-24b — a CashFree receipt inherits the matched lead's Touchpoint UTM + ad account", () => {
   it("case 1+4: a no-notes receipt matched to a Lovable lead → the lead's Touchpoint UTM + the SAME ad account as the lead's ad-click touchpoint (utmOrigin = 'lead')", async () => {
     const { clid, a1 } = await fixture();
-    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf() });
+    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf(), hideUnmatched: false });
     const r1 = rep.rows.find((r) => r.logId === "24b_cf_r1")!;
 
     // The UTM inherited from the lead's Touchpoint (task 1 step 2):
@@ -168,7 +168,7 @@ describe("D-24b — a CashFree receipt inherits the matched lead's Touchpoint UT
 
   it("case 2: notes UTM wins over the lead's touchpoint (utmOrigin = 'notes')", async () => {
     const { clid } = await fixture();
-    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf() });
+    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf(), hideUnmatched: false });
     const r2 = rep.rows.find((r) => r.logId === "24b_cf_r2")!;
 
     // The payload's own notes (a JSON string, the task-5 PO spec) — NOT the
@@ -184,7 +184,7 @@ describe("D-24b — a CashFree receipt inherits the matched lead's Touchpoint UT
 
   it("case 3: no notes + no matched lead → UTM empty, ad account unmatched, no utmOrigin (honest '—', never faked)", async () => {
     const { clid } = await fixture();
-    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf() });
+    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf(), hideUnmatched: false });
     const r3 = rep.rows.find((r) => r.logId === "24b_cf_r3")!;
     expect(r3.utmOrigin).toBeUndefined(); // no source indicator — genuinely none
     expect(Object.keys(r3.utm).length).toBe(0);
@@ -195,7 +195,7 @@ describe("D-24b — a CashFree receipt inherits the matched lead's Touchpoint UT
 
   it("the real nested CashFree payload shape parses (identity + value + txn + kind) without UTM", async () => {
     const { clid } = await fixture();
-    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf() });
+    const rep = await platformLeadsReport(prisma(), { platform: "cashfree", clientIds: [clid], session: sessionOf(), hideUnmatched: false });
     const rr = rep.rows.find((r) => r.logId === "24b_cf_real")!;
     expect(rr.identity.name).toBe("Real Shape Payer");
     expect(rr.identity.phone).toBe("+919810000109");

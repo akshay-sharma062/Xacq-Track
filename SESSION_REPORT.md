@@ -2029,3 +2029,107 @@ signature verify still runs). `pnpm typecheck` 0 · `pnpm build` 0.
 this report. No `.env`/`dev.db`/`.next`/scratch. Next gate = PO points the
 CashFree dashboard webhook URL at the live ingress and drives one real
 payment → a receipt lands in `/cashfree-leads` with UTM + ad account.
+
+---
+
+## D-30 — CashFree adapter accepts REAL webhooks: tolerant verify + dual-shape parse (2026-11-30) [REVIEW]
+
+**The ask (capture-first, NOT an over-fit):** D-29 proved the pipeline — a
+verified CashFree-shaped event lands a receipt (WebhookLog `cmx2v4h3`,
+"processed"). What's unproven is that a **genuine** CashFree webhook verifies
++ parses: no captured real CashFree signature yet, and the exact S2S scheme
+is unconfirmed. So D-30 does NOT hardcode one scheme or one payload shape; it
+makes `verify()` + `parse()` tolerant and defers tightening to a live capture
+(D-31).
+
+**Code (`src/lib/adapters/payments.ts`, cashfreeAdapter only):**
+- **verify() — tolerant, always over the RAW body bytes** (`headers.rawBody`,
+  the exact text the route stores; **never** `JSON.stringify(parsed)` — that
+  can re-order keys / reflow whitespace and silently break the HMAC). Accepts
+  EITHER in-the-wild scheme: `hmacHex(secret, raw)` OR `hmacHex(secret,
+  ts+":"+raw)` where `ts = headers["cf-timestamp"]`. `!secret` → true
+  (unsigned dev default); missing `cf-signature` or missing `rawBody` → false.
+  Both compared timing-safe (`safeEqual`). Module comment now says "tolerant —
+  confirm against a live capture in D-30 verification", not asserting one.
+- **parse() — both shapes + correct status map.** Nested `data` envelope
+  (production / G4-era camelCase: transactionId/orderId/amount/currency/status/
+  customerDetails/… + top-level `eventDate`/`event_time`) AND the flat
+  spaced-key form (the captured "Order ID"/"Final Amount Paid"/… that the
+  dashboard "Test Webhook" POSTs; "Final Amount Paid" preferred over "Product
+  Price"; "Currency" upper-cased; string amounts → number). Status map
+  (case-insensitive, real CF values + the placeholder):
+  SUCCESS/CAPTURED/PAID/COMPLETED→"paid"; REFUND*→"refunded";
+  FAILED/FAILURE/FAIL/CANCELLED→"failed"; PENDING / **"order status"** /
+  unknown→"pending". Type from status: paid→payment_success,
+  failed→payment_failed, refunded→refund, **pending→checkout_started
+  (NON-terminal)** — the ingest's `isPayment` excludes checkout_started, so a
+  pending payment creates **no payment row + no CAPI Purchase** (never a
+  fabricated sale). Unmapped keys carry in `meta` (the FlexiFunnels pattern —
+  nothing lost; the full body stays on the WebhookLog). gateway "cashfree",
+  currency default INR unchanged.
+- **Samples:** `CASHFREE_SAMPLE` = the **flat spaced-key captured shape**
+  (the real dashboard test POST); a second exported
+  `CASHFREE_NESTED_SAMPLE` keeps the production `data` shape so tests cover
+  BOTH.
+
+**Tests (`test/adapters.test.ts` + a D-27 regression fix in
+`test/cashfree.test.ts`):**
+- flat sample parses: gatewayTxnId "5ffc2ea…", amount 100 (Final > Product
+  Price 118), currency "INR" (upper-cased from "inr"), phone "1234567890",
+  email "someone@example.com", status "pending" (from "order status"),
+  **type "checkout_started" (NOT payment_failed)** — the non-terminal,
+  no-fabricated-purchase case; unmapped fields (Customer ID / Discount) in
+  `meta`.
+- nested `CASHFREE_NESTED_SAMPLE` still parses identically to before
+  (back-compat: payment_success, txn cf_txn_002, amount 4999, identity from
+  customerDetails, occurredAt from eventDate).
+- status map: SUCCESS/PAID→paid, FAILED→failed, REFUNDED→refunded,
+  PENDING + "order status" + unknown → pending (with the matching type each).
+- verify(): hmac(secret, rawBody) passes; hmac(secret, ts:rawBody) passes;
+  wrong signature fails; missing cf-signature fails; missing rawBody fails;
+  no secret → true (unsigned); HMAC is over the EXACT rawBody bytes, not a
+  re-stringified payload.
+- **Pre-existing D-27 regression fixed (test-only):** `platformLeads.ts`
+  defaults `hideUnmatched: true` for cashfree (D-27), which filtered out the
+  unmatched receipts the D-24b `cashfree.test.ts` cases create → `.find()`
+  returned `undefined` (3 failures on plain HEAD). The D-24b cases verify
+  attribution/inheritance and MUST see the unmatched rows, so their 4
+  `platformLeadsReport` calls now pass `hideUnmatched: false`. No production
+  behaviour changed.
+
+**Companion fix (its own commit, NOT mixed into A):** the admin "Test" route
+(`src/app/api/admin/webhooks/[id]/test/route.ts`) signed the CashFree sample
+but didn't set `headers.rawBody`, so it now fails the raw-body-only verify().
+The production `/api/webhooks/[platform]` route ALWAYS sets
+`headers.rawBody = rawBody` (that's the real path); the companion fix adds the
+same line to the D-27 test route so a signed test POST verifies identically
+to a real one.
+
+**Gate (A5):** `pnpm typecheck` 0 · `pnpm build` 0 (32/32 static pages) ·
+`pnpm test` **338/338** (adapters 29/29 · cashfree 5/5 · ingest 8/8; one
+pre-existing **flaky** `pull-scheduler` failure appeared on one full-suite
+run under parallel load, passes in isolation on base and with this change —
+unrelated to D-30). No `.env`/`dev.db`/`.next`/scratch in the commit.
+
+**PART B (separate [REVIEW] commit) — the PUBLIC_BASE_URL trap:** `.env`
+pointed `PUBLIC_BASE_URL` at the NAMED tunnel `xacqora-track.xaccq-track.com`,
+whose zone `xaccq-track.com` has **invalid nameservers** on Cloudflare
+(nslookup = Non-existent — it never resolves). Because `resolveWebhookBase()`
+uses PUBLIC_BASE_URL, any "Refresh URLs" / new connection pointed at that dead
+host. PART B re-points it to a LIVE quick-tunnel host (re-verified reachable
+before use; rotates on every cloudflared restart) and refreshes the active
+connections' inboundUrls (`pnpm webhooks:refresh-url`). The `.env` edit is
+local-only (gitignored); `.env.example` keeps the key empty + a comment
+(value never committed).
+
+**PART C (PO, in the CashFree dashboard) — LIVE CAPTURE:** point the webhook
+URL at the live `cmwvtrsn70011izp8r2m99eru` inboundUrl (events =
+payment.success + payment.failed + refund), "Send Test Webhook" / drive one
+REAL test payment (with UTM) → a receipt lands in `/cashfree-leads`
+(phone/email/amount/UTM/ad account, lastReceivedAt moving). If it still
+"verification failed", the NEWEST `WebhookLog` row's `cf-signature` header is
+the capture that lets **D-31 tighten** verify() to the exact scheme.
+
+**Commit:** TWO `[REVIEW]` commits (A: adapter + tests + 3 docs; B: doc +
+re-point note — `.env` local-only) + one small companion commit for the D-27
+test-route `rawBody` fix. No `.env`/`dev.db`/`.next`/scratch in any commit.

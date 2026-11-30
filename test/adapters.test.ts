@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createHmac } from "node:crypto";
 import { ADAPTERS, adapterCatalog, adapterFor } from "../src/lib/adapters";
+import { cashfreeAdapter, CASHFREE_NESTED_SAMPLE } from "../src/lib/adapters/payments";
 import type { NormalizedInbound } from "../src/lib/adapters";
 
 /**
@@ -45,13 +46,55 @@ describe("adapters — every platform replays its saved sample (spec 8)", () => 
     expect(rec?.status).toBe("refunded");
   });
 
-  it("Cashfree -> payment_success, status map + customer details", () => {
+  it("Cashfree — saved sample is the FLAT spaced-key form (D-30) -> non-terminal pending", () => {
     const [r] = parseSample("cashfree");
+    // The captured "order status" placeholder → pending, NOT a fabricated purchase:
+    expect(r?.status).toBe("pending");
+    expect(r?.type).toBe("checkout_started"); // non-terminal (no payment row / no CAPI Purchase)
+    expect(r?.gateway).toBe("cashfree");
+    expect(r?.gatewayTxnId).toBe("5ffc2ea0843051dad102f7b5"); // "Order ID"
+    expect(r?.value).toBe(100); // "Final Amount Paid" (prefer over "Product Price"=118)
+    expect(r?.currency).toBe("INR"); // "inr" upper-cased
+    expect(r?.phone).toBe("1234567890"); // "Phone"
+    expect(r?.email).toBe("someone@example.com"); // "Email"
+    // Unmapped fields carry in meta so nothing is lost:
+    expect(r?.meta?.["Customer ID"]).toBe("5ffc2ea0843051dad102f7b6");
+    expect(r?.meta?.Discount).toBe("0");
+    // The consumed spaced-key names are NOT in meta:
+    expect(r?.meta?.["Order ID"]).toBeUndefined();
+  });
+
+  it("Cashfree — the NESTED data envelope still parses (back-compat, D-30)", () => {
+    const [r] = cashfreeAdapter.parse(CASHFREE_NESTED_SAMPLE);
     expect(r?.type).toBe("payment_success");
+    expect(r?.status).toBe("paid");
     expect(r?.gatewayTxnId).toBe("cf_txn_002");
     expect(r?.value).toBe(4999);
+    expect(r?.currency).toBe("INR");
     expect(r?.email).toBe("priya@example.com");
     expect(r?.phone).toBe("9812340002");
+    expect(r?.name).toBe("Priya Nair");
+    expect(r?.product).toBe("Webinar pass");
+    expect(new Date(r?.occurredAt ?? "").toISOString()).toBe("2024-05-03T08:30:00.000Z"); // eventDate +05:30
+  });
+
+  it("Cashfree status map (D-30): SUCCESS/PAID->paid, FAILED->failed, REFUNDED->refunded, PENDING + 'order status' + unknown->pending", () => {
+    const p = (status: string) =>
+      cashfreeAdapter.parse({ "Payment Status": status, "Order ID": "t", "Final Amount Paid": "100" })[0];
+    expect(p("SUCCESS").status).toBe("paid");
+    expect(p("PAID").status).toBe("paid");
+    expect(p("CAPTURED").status).toBe("paid");
+    expect(p("FAILED").status).toBe("failed");
+    expect(p("FAILURE").status).toBe("failed");
+    expect(p("REFUNDED").status).toBe("refunded");
+    expect(p("refund").status).toBe("refunded"); // case-insensitive
+    expect(p("PENDING").status).toBe("pending");
+    expect(p("order status").status).toBe("pending"); // the CashFree test placeholder
+    expect(p("some_unknown_state").status).toBe("pending"); // never a fake terminal
+    expect(p("FAILED").type).toBe("payment_failed");
+    expect(p("REFUNDED").type).toBe("refund");
+    expect(p("SUCCESS").type).toBe("payment_success");
+    expect(p("PENDING").type).toBe("checkout_started");
   });
 
   it("Cosmofeed -> payment_success from order.completed", () => {
@@ -205,5 +248,52 @@ describe("adapters — signature verification (spec 10: verify before processing
     const ok = { "x-webhook-secret": secret };
     expect(adapterFor("aevent").verify!({}, ok, secret)).toBe(true);
     expect(adapterFor("aevent").verify!({}, { "x-webhook-secret": "wrong" }, secret)).toBe(false);
+  });
+
+  // D-30: CashFree tolerant verify — both signature schemes, raw-body HMAC.
+  it("Cashfree verify: no-timestamp scheme (hmac(secret, rawBody)) passes", () => {
+    const secret = "cf_sig_secret";
+    const rawBody = JSON.stringify({ "Order ID": "t1", "Final Amount Paid": "100" });
+    const sig = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+    // rawBody in headers is REQUIRED (the exact request bytes the route stores):
+    expect(cashfreeAdapter.verify!({}, { "cf-signature": sig, rawBody }, secret)).toBe(true);
+  });
+
+  it("Cashfree verify: cf-timestamp scheme (hmac(secret, ts:rawBody)) passes", () => {
+    const secret = "cf_sig_secret";
+    const rawBody = JSON.stringify({ "Order ID": "t2", "Final Amount Paid": "100" });
+    const ts = "2026-11-30T00:00:00.000Z";
+    const sig = createHmac("sha256", secret).update(`${ts}:${rawBody}`, "utf8").digest("hex");
+    expect(cashfreeAdapter.verify!({}, { "cf-signature": sig, "cf-timestamp": ts, rawBody }, secret)).toBe(true);
+  });
+
+  it("Cashfree verify: wrong signature fails; both-scheme cross-check", () => {
+    const secret = "cf_sig_secret";
+    const rawBody = JSON.stringify({ "Order ID": "t3" });
+    // A signature computed over the WRONG secret must fail both schemes:
+    const badSig = createHmac("sha256", "wrong_secret").update(rawBody, "utf8").digest("hex");
+    expect(cashfreeAdapter.verify!({}, { "cf-signature": badSig, rawBody }, secret)).toBe(false);
+  });
+
+  it("Cashfree verify: missing cf-signature fails; missing rawBody fails (can't verify w/o exact bytes)", () => {
+    const secret = "cf_sig_secret";
+    const rawBody = JSON.stringify({ "Order ID": "t4" });
+    const sig = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+    expect(cashfreeAdapter.verify!({}, { "cf-timestamp": "0" }, secret)).toBe(false); // no cf-signature
+    expect(cashfreeAdapter.verify!({}, { "cf-signature": sig }, secret)).toBe(false); // no rawBody
+  });
+
+  it("Cashfree verify: no secret returns true (unsigned dev default) without touching rawBody", () => {
+    expect(cashfreeAdapter.verify!({}, {}, null)).toBe(true);
+    expect(cashfreeAdapter.verify!({}, {}, "")).toBe(true);
+  });
+
+  it("Cashfree verify: HMAC is over the RAW body bytes, NOT a re-stringified payload (byte-order trap)", () => {
+    const secret = "cf_sig_secret";
+    // A body with keys in a deliberate order; the adapter must sign the EXACT
+    // headers.rawBody string, never JSON.stringify(parsed).
+    const rawBody = '{"b":1,"a":2}'; // note: not alphabetical / not re-stringified
+    const sig = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+    expect(cashfreeAdapter.verify!({ a: 2, b: 1 }, { "cf-signature": sig, rawBody }, secret)).toBe(true);
   });
 });

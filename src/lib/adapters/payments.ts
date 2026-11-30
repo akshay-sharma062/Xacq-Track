@@ -94,53 +94,203 @@ export const razorpayAdapter: Adapter = {
 };
 
 // ---------------------------------------------------------------------------
-// Cashfree (HMAC SHA-256 of `${timestamp}:${payload}` over the shared secret)
+// Cashfree — tolerant verify + dual-shape parse (D-30: capture-first).
+//
+// verify(): the exact S2S signature scheme was UNCONFIRMED as of D-30, so we
+// accept EITHER of the two in-the-wild forms, both HMAC-SHA256 over the RAW
+// body bytes (`headers.rawBody` — the exact request text the route stores;
+// NEVER JSON.stringify(parsed), which can re-order keys / reflow whitespace
+// and silently break the HMAC):
+//     expected1 = hmacHex(secret, raw)              // no-timestamp scheme
+//     expected2 = hmacHex(secret, ts + ":" + raw)   // cf-timestamp scheme
+// A live capture (D-30 verification / D-31) confirms which form CashFree
+// actually sends; until then accept both so a genuine event lands.
+//
+// parse(): handles BOTH payload shapes:
+//   - NESTED `data` envelope (production / G4-era camelCase: transactionId /
+//     orderId / amount / currency / status / customerDetails / …)
+//   - FLAT spaced-key form (the "Order ID" / "Final Amount Paid" / … that
+//     CashFree's dashboard "Test Webhook" sends)
+// Status maps case-insensitively over the real CF values + the "order status"
+// test placeholder; a PENDING payment is NON-TERMINAL (type "checkout_started")
+// so it never fabricates a purchase. Unmapped keys carry in `meta` (like
+// FlexiFunnels) so no field is lost; the full body stays on the WebhookLog.
 // ---------------------------------------------------------------------------
+
+/** D-30: the REAL captured flat spaced-key shape (CashFree dashboard "Test
+ *  Webhook" sample, placeholder values — the thing that actually POSTs). This
+ *  is the saved replay `sample`. */
 const CASHFREE_SAMPLE = {
-  "data": {
-    "transactionId": "cf_txn_002",
-    "orderId": "ord_0002",
-    "amount": 4999,
-    "currency": "INR",
-    "status": "PAID",
-    "customerEmail": "priya@example.com",
-    "customerDetails": { "phone": "9812340002", "name": "Priya Nair" },
-    "description": "Webinar pass"
-  },
-  "eventId": "evt_0002",
-  "eventDate": "2024-05-03T14:00:00+05:30",
+  "Order ID": "5ffc2ea0843051dad102f7b5",
+  "Customer ID": "5ffc2ea0843051dad102f7b6",
+  "Email": "someone@example.com",
+  "Phone": "1234567890",
+  "Product Price": "118",
+  "Final Amount Paid": "100",
+  "Currency": "inr",
+  "Discount": "0",
+  "Coupon": false,
+  "Payment Status": "order status",
+  "Order Date": "2026-11-25T06:13:32.639Z",
 };
+
+/** D-30: the production `data`-envelope shape (back-compat — the G4-era
+ *  camelCase receipts on disk still parse identically). Kept as a second
+ *  constant so the tests cover BOTH shapes. */
+export const CASHFREE_NESTED_SAMPLE = {
+  data: {
+    transactionId: "cf_txn_002",
+    orderId: "ord_0002",
+    amount: 4999,
+    currency: "INR",
+    status: "PAID",
+    customerEmail: "priya@example.com",
+    customerDetails: { phone: "9812340002", name: "Priya Nair" },
+    description: "Webinar pass",
+  },
+  eventId: "evt_0002",
+  eventDate: "2024-05-03T14:00:00+05:30",
+};
+
+/** CashFree status → normalised status (case-insensitive; real CF values +
+ *  the "order status" placeholder). Unknown → "pending" (never a fake
+ *  terminal state). Refund wording → "refunded"; explicit failure → "failed". */
+function cashfreeStatusOf(raw: unknown): NormalizedInbound["status"] {
+  const s = String(raw ?? "").trim().toUpperCase();
+  if (["SUCCESS", "CAPTURED", "PAID", "COMPLETED"].includes(s)) return "paid";
+  // REFUNDED / REFUND / REFUND_* → refunded.
+  if (s.startsWith("REFUND")) return "refunded";
+  // Explicit failure (FAILED / FAILURE / CANCELLED) → failed.
+  if (["FAILED", "FAILURE", "FAIL", "CANCELLED"].includes(s)) return "failed";
+  // PENDING + the "order status" placeholder + anything unknown → pending.
+  return "pending";
+}
+
+/** Normalised status → event type. A pending payment is NON-TERMINAL
+ *  ("checkout_started") so the ingest never records a purchase for it
+ *  (isPayment excludes checkout_started → no payment row, no CAPI Purchase). */
+function cashfreeTypeOf(status: NormalizedInbound["status"]): NormalizedInbound["type"] {
+  switch (status) {
+    case "paid": return "payment_success";
+    case "failed": return "payment_failed";
+    case "refunded": return "refund";
+    default: return "checkout_started"; // pending
+  }
+}
+
+/** First truthy trimmed string (a CF field may be absent / "" / whitespace). */
+function cfFirst(...vals: unknown[]): string | undefined {
+  for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim();
+  return undefined;
+}
+/** A CF amount may arrive as a string (flat form) or number (nested form). */
+function cfNumber(v: unknown): number | null {
+  if (v == null || v === "") return null;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** The keys parse() maps onto named fields + the structural envelope keys.
+ *  Everything ELSE (Customer ID / Discount / Coupon / …) flows to `meta` so
+ *  no field is lost (the full body also stays on the WebhookLog). */
+const CF_CONSUMED = new Set([
+  // structural envelope keys
+  "data", "eventId", "eventDate", "type", "event_time",
+  "payment", "order", "customer_details",
+  // nested camelCase (mapped)
+  "transactionId", "orderId", "amount", "currency", "status",
+  "customerEmail", "customerDetails", "description",
+  // flat spaced-key (mapped)
+  "Order ID", "Transaction ID", "Final Amount Paid", "Product Price",
+  "Currency", "Payment Status", "Order Date",
+  "Phone", "Email", "Customer Name", "Product",
+]);
+
+/** Carry every unmapped key into `meta` (like FlexiFunnels' flexiMeta):
+ *  top-level leftovers at the top; the nested `data` envelope's leftovers
+ *  namespaced under `data` so a top-level + nested same-name never collides. */
+function cashfreeMeta(p: Record<string, unknown>): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p)) {
+    if (CF_CONSUMED.has(k)) continue;
+    if (v == null || v === "") continue;
+    out[k] = v;
+  }
+  const nestedData = p.data && typeof p.data === "object" ? (p.data as Record<string, unknown>) : null;
+  if (nestedData) {
+    const nested: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(nestedData)) {
+      if (CF_CONSUMED.has(k)) continue;
+      if (v == null || v === "") continue;
+      nested[k] = v;
+    }
+    if (Object.keys(nested).length) out.data = nested;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 export const cashfreeAdapter: Adapter = {
   platform: "cashfree",
   label: "Cashfree",
   sample: CASHFREE_SAMPLE,
-  verify(payload, headers, secret) {
-    if (!secret) return true;
+  // D-30: tolerant signature check — see the section note above (both CF
+  // schemes, always over the RAW body bytes, timing-safe).
+  verify(_payload, headers, secret) {
+    if (!secret) return true; // unsigned dev default / D-18-style unsigned connections
     const provided = headers["cf-signature"];
-    const ts = headers["cf-timestamp"] ?? "0";
     if (!provided) return false;
-    const body = typeof payload === "string" ? payload : JSON.stringify(payload);
-    const expected = hmacHex(secret, `${ts}:${body}`);
-    return safeEqual(expected, provided);
+    const raw = headers.rawBody;
+    if (raw === undefined) return false; // can't verify without the exact request bytes
+    const ts = headers["cf-timestamp"] ?? "";
+    return (
+      safeEqual(hmacHex(secret, raw), provided) ||
+      safeEqual(hmacHex(secret, `${ts}:${raw}`), provided)
+    );
   },
   parse(payload: unknown): NormalizedInbound[] {
-    const d = (payload as any).data ?? payload;
-    const c = d.customerDetails ?? {};
-    const statusMap: Record<string, NormalizedInbound["status"]> = { PAID: "paid", FAILED: "failed", REFUNDED: "refunded", PENDING: "pending" };
-    const status = statusMap[d.status] ?? "pending";
-    const type: NormalizedInbound["type"] =
-      status === "refunded" ? "refund" : status === "paid" ? "payment_success" : "payment_failed";
+    const p = (payload ?? {}) as Record<string, unknown>;
+    // The NESTED envelope lives under `data`; the FLAT spaced-key form is the
+    // top level. `data` is the shared view both read from.
+    const data = (p.data ?? p) as Record<string, unknown>;
+
+    // Amount: nested `amount` (rupees) else flat "Final Amount Paid" (preferred)
+    // else "Product Price". The flat values arrive as strings → normalise.
+    let value: number | null = cfNumber(data.amount);
+    if (value == null) value = cfNumber(data["Final Amount Paid"]) ?? cfNumber(data["Product Price"]);
+
+    // Currency (upper-cased; default INR).
+    const currency = String(data.currency ?? data["Currency"] ?? "INR").toUpperCase();
+
+    // Status (nested `status` | flat "Payment Status") → the non-faking type.
+    const status = cashfreeStatusOf(data.status ?? data["Payment Status"]);
+    const type = cashfreeTypeOf(status);
+
+    // Txn id (dedup key): nested transactionId | flat "Order ID"/"Transaction ID".
+    const txn = cfFirst(data.transactionId, data["Order ID"], data["Transaction ID"]);
+
+    // Identity: nested customerDetails/customerEmail | flat Phone/Email/Customer Name.
+    const c = (data.customerDetails ?? {}) as Record<string, unknown>;
+    const phone = cfFirst(c.phone, data["Phone"]);
+    const email = cfFirst(data.customerEmail, data["Email"], c.email);
+    const name = cfFirst(c.name, data["Customer Name"], data["Name"]);
+    const product = cfFirst(data.description, data["Product"], c.product);
+
+    // When it happened: nested `eventDate`/`event_time` (top-level, the
+    // production shape — both spellings occur in the wild) | flat "Order Date".
+    const occurredAt = (p.eventDate ?? p.event_time ?? data["Order Date"]) as string | Date | undefined;
+
     return [{
       platform: "cashfree",
       type,
-      phone: c.phone, email: d.customerEmail ?? c.email, name: c.name, product: d.description,
+      phone, email, name, product,
       gateway: "cashfree",
-      gatewayTxnId: d.transactionId,
-      value: d.amount, currency: d.currency ?? "INR",
+      gatewayTxnId: txn,
+      value: value ?? null,
+      currency,
       status,
-      upstreamId: d.transactionId,
-      occurredAt: (payload as any).eventDate,
+      upstreamId: txn ?? null,
+      occurredAt,
+      meta: cashfreeMeta(p),
       raw: payload,
     }];
   },
