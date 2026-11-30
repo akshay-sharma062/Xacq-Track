@@ -1,23 +1,29 @@
 #Requires -Version 5.1
 <#
-  D-31 — CloudFlare quick-tunnel self-heal.
+  D-32 — CloudFlare quick-tunnel self-heal (ARG-ONLY; the PO starts the tunnel).
 
   Usage:
     .\scripts\point-tunnel.ps1 <LIVE-HOST>   # re-point everything at a host
                                               # you already see running
-    .\scripts\point-tunnel.ps1               # start a fresh cloudflared,
-                                              # capture its host, then re-point
+    .\scripts\point-tunnel.ps1               # no host -> print instructions,
+                                              # DO NOT auto-start, exit 0
 
-  What it does (both modes end the same way):
-    1. Resolve the live host (from the arg, or by starting cloudflared and
-       parsing the free URL it prints).
+  D-32 removes D-31's auto-start: this script NEVER starts cloudflared. The PO
+  starts the tunnel themselves (`pnpm tunnel:start`) and pastes the free URL
+  they see. That way a running tunnel is not disturbed / replaced.
+
+  What the ARG mode does:
+    1. Normalize the arg (accept it with or without a scheme; strip a trailing
+       slash).
     2. Update .env PUBLIC_BASE_URL in place (all other .env keys untouched).
     3. Re-point every ACTIVE WebhookEndpoint.inboundUrl to the host
        (pnpm webhooks:refresh-url, explicit-base arg; idempotent).
     4. Verify reachability (GET {host}/xt.js until 200, retrying for the
        Cloudflare edge propagation lag; the app keeps running).
-    5. Print the fresh dashboard URLs to paste (CashFree Cracckify + test,
-       and a pointer to the full 6-row list from the refresh output).
+    5. Print ALL the dashboard URLs + which 2 to update: the 2 CashFree lines
+       (Cracckify + test) are the ones the PO pastes; flexi / lovable /
+       tagmango are informational — no dashboard URL to paste, just confirms
+       the refresh re-pointed them.
 
   NOTE: $liveHost (not $host — $host is a reserved PowerShell automatic
   variable and MUST NOT be used as a normal variable).
@@ -40,51 +46,6 @@ function Update-EnvBase([string]$liveHost) {
   Write-Host "  .env PUBLIC_BASE_URL -> $liveHost" -ForegroundColor Green
 }
 
-function Get-Fresh-CloudFlared-Host {
-  # Stop any running cloudflared so there is exactly ONE live quick tunnel.
-  $procs = Get-Process -Name cloudflared -ErrorAction SilentlyContinue
-  if ($procs) {
-    Write-Host "Stopping $($procs.Count) running cloudflared process(es)..." -ForegroundColor Yellow
-    Stop-Process -Name cloudflared -Force
-    Start-Sleep -Seconds 2
-  }
-  # Start-Process needs DIFFERENT files for stdout and stderr (redirecting both
-  # to one file throws), so split them. cloudflared prints the free URL to
-  # STDERR, so poll BOTH (guarding the read until each file exists).
-  $outLog = Join-Path $env:TEMP "cloudflared-quick.out.log"
-  $errLog = Join-Path $env:TEMP "cloudflared-quick.err.log"
-  if (Test-Path $outLog) { Remove-Item $outLog -Force -ErrorAction SilentlyContinue }
-  if (Test-Path $errLog) { Remove-Item $errLog -Force -ErrorAction SilentlyContinue }
-  # Read the log with a SHARED read handle so we can poll while cloudflared is
-  # still writing it (ReadAllText takes an exclusive handle and fails on the
-  # in-flight redirect file).
-  function Read-Log([string]$p) {
-    if (-not (Test-Path $p)) { return "" }
-    $fs = [System.IO.File]::Open($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-    try {
-      $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
-      return $sr.ReadToEnd()
-    } finally {
-      $sr.Dispose()
-      $fs.Dispose()
-    }
-  }
-  Write-Host "Starting cloudflared quick tunnel -> http://localhost:3000 (logs: $outLog, $errLog)" -ForegroundColor Cyan
-  Start-Process -FilePath "cloudflared" `
-    -ArgumentList @("tunnel", "--url", "http://localhost:3000") `
-    -RedirectStandardOutput $outLog -RedirectStandardError $errLog `
-    -NoNewWindow -PassThru | Out-Null
-  # cloudflared prints the free URL to stderr, ~5-15s in. Poll for it.
-  for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Seconds 2
-    $txt = (Read-Log $outLog) + " " + (Read-Log $errLog)
-    $m = [regex]::Match($txt, 'https://[a-z0-9-]+\.trycloudflare\.com')
-    if ($m.Success) { return $m.Value.TrimEnd('/') }
-  }
-  Write-Error "cloudflared started but the free URL did not appear in $outLog / $errLog after 80s. Open them and check."
-  exit 1
-}
-
 function Test-Reachable([string]$liveHost) {
   # The Cloudflare edge can lag a brand-new subdomain for a few minutes;
   # retry so a still-propagating host does not read as a failure.
@@ -102,39 +63,71 @@ function Test-Reachable([string]$liveHost) {
     Start-Sleep -Seconds 5
   }
   Write-Host "  WARNING: $liveHost still not reachable after 150s. If it was just" -ForegroundColor Red
-  Write-Host "  created, wait a couple of minutes and retry; if it is an OLD" -ForegroundColor Red
-  Write-Host "  subdomain with no cloudflared bound to it, run: .\scripts\point-tunnel.ps1  (no arg)" -ForegroundColor Red
+  Write-Host "  started, wait a couple of minutes and re-run the same command; if it is" -ForegroundColor Red
+  Write-Host "  an OLD subdomain with no cloudflared bound to it, start a fresh tunnel" -ForegroundColor Red
+  Write-Host "  (pnpm tunnel:start) and re-point at THAT url." -ForegroundColor Red
   return $false
 }
 
-# ---- resolve the live host --------------------------------------------
-if ($args.Count -ge 1 -and $args[0]) {
-  $liveHost = $args[0].Trim().TrimEnd('/')
-  if ($liveHost -notmatch '^https?://') { $liveHost = "https://" + $liveHost }
-  Write-Host "Using provided live host: $liveHost" -ForegroundColor Cyan
-} else {
-  Write-Host "No host given - starting a FRESH cloudflared quick tunnel..." -ForegroundColor Cyan
-  $liveHost = Get-Fresh-CloudFlared-Host
-  Write-Host "New live host: $liveHost" -ForegroundColor Green
+# -------------------------------------------------------------------
+# 1. NO ARG: print the instructions, DO NOT auto-start, exit 0
+# -------------------------------------------------------------------
+if ($args.Count -lt 1 -or [string]::IsNullOrWhiteSpace($args[0])) {
+  Write-Host "No host given - this script does NOT auto-start a tunnel (D-32)." -ForegroundColor Yellow
+  Write-Host "The PO starts the tunnel, then re-runs this command with the URL." -ForegroundColor Yellow
+  Write-Host ""
+  Write-Host "  Steps for this rotation:" -ForegroundColor Cyan
+  Write-Host "    1. Start the quick tunnel:          pnpm tunnel:start"
+  Write-Host "       (or: cloudflared tunnel --url http://localhost:3000)"
+  Write-Host "    2. Read the URL cloudflared prints, e.g. https://foo-bar.trycloudflare.com"
+  Write-Host "    3. Re-point everything at it:       pnpm tunnel:point <that-URL>"
+  Write-Host "    4. Update the 2 CashFree dashboard URLs to the lines that run prints."
+  Write-Host "    5. Drive a real CashFree payment -> a receipt lands in /cashfree-leads."
+  Write-Host ""
+  Write-Host "  If a tunnel is already running, copy its URL from the cloudflared log /"
+  Write-Host "  terminal and run:  pnpm tunnel:point <that-URL>"
+  Write-Host "  (the app keeps running; only the URLs are re-pointed.)"
+  exit 0
 }
 
-# ---- point everything at it -------------------------------------------
-Write-Host "Re-pointing .env + all active webhook connections to $liveHost ..." -ForegroundColor Cyan
-Update-EnvBase $liveHost
-& pnpm webhooks:refresh-url $liveHost   # explicit base (also already in .env)
+# -------------------------------------------------------------------
+# 2. ARG MODE: normalize the host + re-point .env + all active connections
+# -------------------------------------------------------------------
+$liveHost = $args[0].Trim().TrimEnd('/')
+# D-32: accept the arg with or without a scheme; canonical form is the BARE
+# host so every consumer builds the same URL. The consumers below (.env /
+# refresh-url / dashboard paste) need the https scheme, so a SCHEME-PREFIXED
+# copy is what they receive -- this keeps the DB inboundUrls identical to the
+# printed paste URLs (a scheme-less base would yield non-pasteable URLs).
+$liveHost = $liveHost -replace '^https?://', ''
+$fullHost = "https://" + $liveHost
 
-Write-Host "Verifying reachability of $liveHost ..." -ForegroundColor Cyan
-Test-Reachable $liveHost | Out-Null
+Write-Host "Using provided live host: $fullHost" -ForegroundColor Cyan
 
-# ---- tell the PO exactly what to paste ---------------------------------
+# (a) normalize .env (idempotent: only rewrites PUBLIC_BASE_URL)
+Write-Host "Re-pointing .env + all active webhook connections to $fullHost ..." -ForegroundColor Cyan
+Update-EnvBase $fullHost
+
+# (b) re-point every ACTIVE WebhookEndpoint.inboundUrl (idempotent)
+& pnpm webhooks:refresh-url $fullHost   # explicit base (also already in .env)
+
+# (c) verify reachability (retry for the Cloudflare edge propagation lag; the
+#     app keeps running throughout)
+Write-Host "Verifying reachability of $fullHost ..." -ForegroundColor Cyan
+Test-Reachable $fullHost | Out-Null
+
+# (d) print ALL the dashboard URLs + which 2 to update
 Write-Host ""
-Write-Host "=== PASTE THESE INTO THE DASHBOARD (this rotation) ===" -ForegroundColor Green
-Write-Host "CashFree Cracckify : $liveHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmwvtrsn70011izp8r2m99eru"
-Write-Host "CashFree-test      : $liveHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmx092w6k000vizs0yjlq9p2d"
-Write-Host " (all 6 active connections - flexi / lovable / tagmango / both cashfree -"
-Write-Host "  were re-pointed in the refresh output above; the app UI Admin ->"
-Write-Host "  Webhooks & API keys shows the current URLs.)"
+Write-Host "=== DASHBOARD URLS FOR THIS ROTATION (update the 2 marked UPDATE) ===" -ForegroundColor Green
 Write-Host ""
-Write-Host "Next: in the CashFree dashboard, update the Cracckify webhook URL to the line"
-Write-Host "above, then Send Test Webhook / drive a real payment -> a receipt should"
-Write-Host "land in /cashfree-leads. If the tunnel rotates again, just re-run this script."
+Write-Host "  [UPDATE] CashFree-Cracckify  : $fullHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmwvtrsn70011izp8r2m99eru"
+Write-Host "           (CashFree dashboard -> the 'Cracckify' webhook -> replace the old subdomain, or paste fresh)"
+Write-Host "  [UPDATE] CashFree-test       : $fullHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmx092w6k000vizs0yjlq9p2d"
+Write-Host ""
+Write-Host "  [info]   flexi / lovable / tagmango were re-pointed in the refresh above"
+Write-Host "           (no dashboard URL to paste for those - the app UI Admin -> Webhooks &"
+Write-Host "           API keys shows their current URLs)."
+Write-Host ""
+Write-Host "  Next: update the 2 CashFree dashboard URLs above, then drive a real payment ->"
+Write-Host "  a receipt should land in /cashfree-leads. If the tunnel rotates again, just"
+Write-Host "  re-run this command with the new URL."

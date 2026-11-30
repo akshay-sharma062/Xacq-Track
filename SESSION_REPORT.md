@@ -2212,3 +2212,60 @@ the commit (the `.env` edit is local-only, gitignored).
 **Commit:** ONE `[REVIEW]` commit — `scripts/point-tunnel.ps1` +
 `package.json` (the two script entries) + DECISIONS.md D-31 + this report +
 GOLIVE_STATUS.md. No `.env`/`dev.db`/`.next`/scratch.
+
+---
+
+## D-32 — point-tunnel.ps1 becomes ARG-ONLY (no auto-start) (2026-11-30) [REVIEW]
+
+**The ask:** D-31's no-arg mode **auto-started a fresh cloudflared quick
+tunnel** and re-pointed everything at it. In practice the PO usually has a
+tunnel already running and just wants the URLs re-pointed to it; the
+auto-start can **disturb / replace a running tunnel** (it stops any
+cloudflared, then starts a new one). D-32 makes the script **ARG-ONLY**: it
+only re-points at a host the PO supplies. No-arg just **prints the
+instructions** (start the tunnel → copy its URL → re-run with it) and exits
+**0 without starting anything**.
+
+**What changed (`scripts/point-tunnel.ps1`; the two `package.json` entries are
+UNCHANGED — they already forward the arg to the script):**
+- Removed D-31's `Get-Fresh-CloudFlared-Host` auto-start entirely.
+- **No-arg** → print the steps (`pnpm tunnel:start` / `cloudflared tunnel
+  --url http://localhost:3000` → read the URL → `pnpm tunnel:point <that-URL>`
+  → update the 2 CashFree dashboard URLs → drive a real payment) + a
+  "tunnel already running? copy its URL and re-run" hint, then `exit 0`.
+- **Arg mode** (`pnpm tunnel:point <LIVE-HOST>`) → normalize (accept with or
+  without `https://`, strip trailing slash), update `.env` `PUBLIC_BASE_URL`,
+  re-point every ACTIVE `WebhookEndpoint.inboundUrl` via
+  `pnpm webhooks:refresh-url <host>` (idempotent), verify `GET {host}/xt.js`
+  200 (retry for edge propagation lag), then print **ALL** dashboard URLs +
+  which 2 to update (`[UPDATE]` CashFree-Cracckify
+  `…?client=cl_fml-new&conn=cmwvtrsn70011izp8r2m99eru`, `[UPDATE]`
+  CashFree-test `…&conn=cmx092w6k000vizs0yjlq9p2d`; `[info]` flexi/lovable/
+  tagmango re-pointed, no dashboard URL to paste).
+
+**Deliberate deviation (flagged):** the ticket's verbatim arg code strips the
+scheme and says `# keep scheme`, yet its VERIFY requires BOTH
+`pnpm tunnel:point https://foo` AND `pnpm tunnel:point foo`. A bare host
+left scheme-less would give `refresh-url`/`.env`/the printed URLs a
+scheme-less base → non-pasteable inboundUrls. The script normalizes
+(with-or-without-scheme) and passes the `https://`-prefixed host downstream,
+keeping the DB inboundUrls identical to the paste-ready dashboard URLs.
+
+**Verified (this session):**
+- **No-arg:** prints instructions, `exit 0`, does NOT start cloudflared
+  (proc count unchanged) and does NOT touch `.env`/DB.
+- **with-scheme** `https://d32-normalize.trycloudflare.com`: re-pointed `.env`
+  + all 6 DB rows; re-run `updated=0 unchanged=6` (idempotent).
+- **no-scheme** `d32-noscheme`: normalized to `https://d32-noscheme`,
+  re-pointed `.env` + all 6 DB rows identically.
+- `ParseFile` on the `.ps1` → **0 errors**.
+- D-32 is purely an arg-only UX refinement — no adapter/ingest/DB logic
+  touched. (The PO's D-31 real CashFree capture `cmx47q75` is the D-30
+  tightening input, handled in the adapter path, not here.)
+
+**Gate (A5):** `pnpm typecheck` 0 · `pnpm build` 0 · `pnpm test` green.
+
+**Commit:** ONE `[REVIEW]` commit — `scripts/point-tunnel.ps1` + DECISIONS.md
+D-32 + this report + GOLIVE_STATUS.md. **No `package.json` change.** No
+`.env`/`dev.db`/`.next`/scratch (the test re-points are local runtime state,
+restored to a live host, never committed).

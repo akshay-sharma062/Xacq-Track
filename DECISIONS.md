@@ -2381,3 +2381,69 @@ session once the PO gets a domain):**
    run `pnpm tunnel:point` once, and the CashFree URL stops rotating.
    (The named tunnel `xacqora-prod` already exists but its DNS did not
    resolve because `xaccq-track.com` is not registered in the account.)
+
+---
+
+## D-32 — point-tunnel.ps1 becomes ARG-ONLY (no auto-start) (2026-11-30)
+
+**The ask:** D-31's self-heal (`scripts/point-tunnel.ps1`) had a no-arg mode
+that **auto-started a fresh cloudflared quick tunnel** and re-pointed
+everything at it. In practice the PO usually has a tunnel ALREADY running and
+just wants to re-point the URLs to it; the auto-start can **disturb / replace
+a running tunnel** (it first stops any cloudflared process, then starts a new
+one). D-32 makes the script **ARG-ONLY**: it only re-points at a host the PO
+supplies. No-arg now just **prints the instructions** (start the tunnel →
+copy its URL → re-run with it) and exits **0 without starting anything**.
+
+**What changed (`scripts/point-tunnel.ps1`, same two `package.json` entries):**
+- **Removed** D-31's `Get-Fresh-CloudFlared-Host` auto-start mode entirely.
+- **No-arg** (`pnpm tunnel:point` / no arg): print the steps (`pnpm
+  tunnel:start` / `cloudflared tunnel --url http://localhost:3000` → read the
+  URL cloudflared prints → `pnpm tunnel:point <that-URL>` → update the 2
+  CashFree dashboard URLs → drive a real payment) + the "a tunnel is already
+  running? copy its URL and re-run" hint, then `exit 0`.
+- **Arg mode** (`pnpm tunnel:point <LIVE-HOST>`): normalize the host (accept
+  with or without `https://`, strip trailing slash), update `.env`
+  `PUBLIC_BASE_URL` in place, re-point every ACTIVE
+  `WebhookEndpoint.inboundUrl` via `pnpm webhooks:refresh-url <host>`
+  (idempotent), verify reachability (`GET {host}/xt.js` until 200, retrying
+  for the Cloudflare edge-propagation lag), then print **ALL** the dashboard
+  URLs + which 2 to update:
+  - `[UPDATE]` **CashFree-Cracckify** → `…/api/webhooks/cashfree?client=cl_fml-new&conn=cmwvtrsn70011izp8r2m99eru`
+  - `[UPDATE]` **CashFree-test** → `…/api/webhooks/cashfree?client=cl_fml-new&conn=cmx092w6k000vizs0yjlq9p2d`
+  - `[info]` flexi / lovable / tagmango were re-pointed in the refresh (no
+    dashboard URL to paste; the app UI Admin → Webhooks & API keys shows them).
+
+**One deliberate deviation (flagged):** the ticket's verbatim arg code strips
+the scheme and says `# keep scheme`, but the script's own VERIFY requires BOTH
+`pnpm tunnel:point https://foo` AND `pnpm tunnel:point foo` to work. A bare
+`foo` left scheme-less would feed `webhooks:refresh-url` / `.env` / the
+printed dashboard URLs a scheme-less base → non-pasteable inboundUrls. So the
+implemented script normalizes (accept with-or-without-scheme) and passes the
+`https://`-prefixed host to `.env` + `refresh-url` + the printed URLs, keeping
+the DB inboundUrls identical to the paste-ready dashboard URLs.
+
+**Verified (this session):**
+- **No-arg:** prints the instructions, `exit 0`, and does NOT start cloudflared
+  (cloudflared proc count unchanged) and does NOT touch `.env` / DB.
+- **`pnpm tunnel:point https://d32-normalize.trycloudflare.com`** (with
+  scheme): re-pointed `.env` + all 6 DB rows; a re-run is `updated=0 unchanged=6`
+  (idempotent).
+- **`pnpm tunnel:point d32-noscheme`** (no scheme): normalized to
+  `https://d32-noscheme`, re-pointed `.env` + all 6 DB rows identically.
+- `powershell … ParseFile` on `scripts/point-tunnel.ps1` → **PARSE CLEAN
+  (0 errors)**.
+- The PO's real CashFree capture (`cmx47q75`, flat "Test Webhook" form,
+  "payment status":"order status" placeholder) is the D-31 capture that
+  tightens the D-30 tolerant `verify()` — D-32 is purely the arg-only UX
+  refinement and touches no adapter/ingest/DB logic.
+
+**Guardrails honoured:** the committed change is `scripts/point-tunnel.ps1`
+(the arg-only version) + the 3 docs; `package.json` is **unchanged** (the two
+`tunnel:*` entries stay as-is — they already forward the arg to the script).
+No `.env`/`dev.db`/`.next`/scratch in the commit; the `.env`/DB re-points
+during testing are local runtime state (restored to a live host), never
+committed.
+
+**Commit:** ONE `[REVIEW]` commit — `scripts/point-tunnel.ps1` + DECISIONS.md
+D-32 + SESSION_REPORT.md + GOLIVE_STATUS.md. No `package.json` change.
