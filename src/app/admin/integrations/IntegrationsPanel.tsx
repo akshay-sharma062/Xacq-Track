@@ -207,6 +207,19 @@ export function IntegrationsPanel({
   const [openLog, setOpenLog] = useState<string | null>(null);
   const [logsFor, setLogsFor] = useState<Record<string, ConnLogRow[]>>({});
 
+  // D-27: per-row test result (set after sending a fake event, cleared on reload).
+  const [testResults, setTestResults] = useState<Record<string, {
+    ok: boolean;
+    status: string;
+    error?: string;
+    accepted: boolean;
+    events?: unknown[];
+    payments?: unknown[];
+    leadIds?: string[];
+    ts: number;
+  }>>({});
+  const [testingId, setTestingId] = useState<string | null>(null);
+
   // D-19: "show payload" — the stored raw body for ONE conn-log row, fetched
   // on demand from the /payload route (admin-only; PII is masked to last-4 for
   // roles that must mask, per the route's session.maskPhone — owner/admin see
@@ -330,6 +343,38 @@ export function IntegrationsPanel({
     setErr(j.alreadyUnsigned ? `already unsigned — no secret to clear on '${j.id.slice(0, 8)}…'` : `secret cleared — '${j.id.slice(0, 8)}…' now runs unsigned (plain POST accepted)`);
     load();
     setTimeout(() => setErr(null), 6000);
+  }
+
+  /** D-27 — send a signed sample event to the connection and show where it
+   *  landed (events / payments / leadIds / error). Runs server-side so there's
+   *  no CORS barrier; the server signs the payload with the connection's secret
+   *  for HMAC-capable platforms. */
+  async function testWebhook(id: string) {
+    setErr(null);
+    setTestingId(id);
+    try {
+      const r = await fetch(`/api/admin/webhooks/${id}/test`, { method: "POST" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setErr(j.error ?? `error ${r.status}`);
+        return;
+      }
+      setTestResults((m) => ({
+        ...m,
+        [id]: { ok: j.accepted, status: j.status, error: j.error, accepted: j.accepted, events: j.events, payments: j.payments, leadIds: j.leadIds, ts: Date.now() },
+      }));
+      // Auto-clear the test result after 30 s so it doesn't clutter the panel.
+      setTimeout(() => {
+        setTestResults((m) => {
+          if (m[id]?.ts !== j.ts) return m; // already replaced by a newer test
+          const { [id]: _drop, ...rest } = m;
+          return rest;
+        });
+      }, 30000);
+      load();
+    } finally {
+      setTestingId(null);
+    }
   }
 
   /** D-15: "Refresh URLs" — re-point every ACTIVE connection's inboundUrl to
@@ -713,6 +758,9 @@ export function IntegrationsPanel({
                     {w.active ? <span className="badge good">active</span> : <span className="badge bad">revoked</span>}
                   </td>
                   <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                    <button className="btn sm" style={{ marginRight: 6 }} onClick={() => testWebhook(w.id)} disabled={testingId === w.id || !w.active}>
+                      {testingId === w.id ? "testing…" : "Test"}
+                    </button>
                     <button className="btn sm" style={{ marginRight: 6 }} onClick={() => openLogs(w.id)}>
                       {openLog === w.id ? "hide logs" : "logs"}
                     </button>
@@ -764,6 +812,15 @@ export function IntegrationsPanel({
                     ) : (
                       <button className="btn danger sm" onClick={() => setConfirmDelete(w.id)}>delete</button>
                     )}
+                    {testResults[w.id] ? (
+                      <div className="card" style={{ marginTop: 8, fontSize: 12, background: "var(--panel)", padding: "6px 8px", maxWidth: 340, textAlign: "left" }}>
+                        <div><strong>Test result</strong> <span className={testResults[w.id].ok ? "good" : "bad"}>{testResults[w.id].status}</span></div>
+                        {testResults[w.id].error ? <div className="bad">Error: {testResults[w.id].error}</div> : null}
+                        {testResults[w.id].events?.length ? <div>Events: {JSON.stringify(testResults[w.id].events)}</div> : null}
+                        {testResults[w.id].payments?.length ? <div>Payments: {JSON.stringify(testResults[w.id].payments)}</div> : null}
+                        {testResults[w.id].leadIds?.length ? <div>Lead IDs: {(testResults[w.id].leadIds ?? []).join(", ")}</div> : null}
+                      </div>
+                    ) : null}
                   </td>
                 </tr>
               ))}
