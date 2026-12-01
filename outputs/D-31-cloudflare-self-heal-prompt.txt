@@ -1,0 +1,248 @@
+D-31 — CloudFlare quick-tunnel self-heal: one command re-points + verifies
+every webhook / .env / dashboard URL (stops the 404 "no received events")
+
+CONTEXT (why this exists)
+-------------------------
+The app, D-29 (middleware 307) and D-30 (CashFree adapter) are all FINE — a
+verified CashFree-shaped event lands a receipt locally. What is NOT fine is the
+CLOUDFLARE LAYER, and it is inherent to FREE quick tunnels:
+
+  - `cloudflared tunnel --url http://localhost:3000` hands out a FREE subdomain
+    that ROTATES on every cloudflared restart, machine reboot, or cloudflared
+    crash.
+  - Three places all remember a SPECIFIC subdomain string:
+        (1) .env  PUBLIC_BASE_URL
+        (2) every active WebhookEndpoint.inboundUrl in the DB (6 rows)
+        (3) the URL pasted in the CashFree dashboard (Cracckify + test)
+  - The moment the tunnel rotates, all three point at a DEAD subdomain.
+    External providers then hit that dead host -> Cloudflare returns HTTP 404
+    ("This ...trycloudflare.com page can't be found", as in the PO screenshot)
+    -> CashFree shows "no received events". This is NOT an app bug.
+
+  - A brand-new subdomain can ALSO 404 for a few minutes even while cloudflared
+    is running, because the Cloudflare edge is still propagating the new name.
+
+GOAL
+----
+Give the PO ONE repeatable command that, on every rotation / reboot, re-syncs
+all three places to the current live host and proves the host is reachable,
+so CashFree (and every other webhook) works again without hand-editing URLs.
+Within quick-tunnel this is a SELF-HEAL loop, not a permanent fixed URL — a
+stable non-rotating URL still needs a registered domain (named tunnel) or
+Vercel (G10); that path is documented at the END of this ticket but is NOT
+built here.
+
+REPO: D:\Xacq-Track (Next.js 15, Prisma SQLite, pnpm, master). Latest commit
+d7a5544 (D-30). prod = next start :3000 + cloudflared. NEVER next dev next to
+prod.
+
+============================================================================
+PART A — BUILD THE SELF-HEAL SCRIPT (the ticket)
+============================================================================
+Create `scripts/point-tunnel.ps1` EXACTLY as below. Do not invent a
+different flow.
+
+--- BEGIN scripts/point-tunnel.ps1 (create verbatim) ---
+#Requires -Version 5.1
+<#
+  D-31 — CloudFlare quick-tunnel self-heal.
+
+  Usage:
+    .\scripts\point-tunnel.ps1 <LIVE-HOST>   # re-point everything at a host
+                                              # you already see running
+    .\scripts\point-tunnel.ps1               # start a fresh cloudflared,
+                                              # capture its host, then re-point
+
+  What it does (both modes end the same way):
+    1. Resolve the live host (from the arg, or by starting cloudflared and
+       parsing the free URL it prints).
+    2. Update .env PUBLIC_BASE_URL in place (all other .env keys untouched).
+    3. Re-point every ACTIVE WebhookEndpoint.inboundUrl to the host
+       (pnpm webhooks:refresh-url, explicit-base arg; idempotent).
+    4. Verify reachability (GET {host}/xt.js until 200, retrying for the
+       Cloudflare edge propagation lag; the app keeps running).
+    5. Print the fresh dashboard URLs to paste (CashFree Cracckify + test,
+       and a pointer to the full 6-row list from the refresh output).
+
+  NOTE: $liveHost (not $host — $host is a reserved PowerShell automatic
+  variable and MUST NOT be used as a normal variable).
+#>
+$ErrorActionPreference = "Stop"
+$Repo   = Split-Path -Parent $PSScriptRoot   # D:\Xacq-Track
+Set-Location $Repo
+
+function Update-EnvBase([string]$liveHost) {
+  $envPath = Join-Path $Repo ".env"
+  $lines   = [System.IO.File]::ReadAllLines($envPath)
+  $found   = $false
+  $out     = New-Object System.Collections.Generic.List[string]
+  foreach ($l in $lines) {
+    if ($l -match '^PUBLIC_BASE_URL\s*=') { $out.Add('PUBLIC_BASE_URL="' + $liveHost + '"'); $found = $true }
+    else { $out.Add($l) }
+  }
+  if (-not $found) { $out.Add('PUBLIC_BASE_URL="' + $liveHost + '"') }
+  [System.IO.File]::WriteAllLines($envPath, $out)
+  Write-Host "  .env PUBLIC_BASE_URL -> $liveHost" -ForegroundColor Green
+}
+
+function Get-Fresh-CloudFlared-Host {
+  # Stop any running cloudflared so there is exactly ONE live quick tunnel.
+  $procs = Get-Process -Name cloudflared -ErrorAction SilentlyContinue
+  if ($procs) {
+    Write-Host "Stopping $($procs.Count) running cloudflared process(es)..." -ForegroundColor Yellow
+    Stop-Process -Name cloudflared -Force
+    Start-Sleep -Seconds 2
+  }
+  $log = Join-Path $env:TEMP "cloudflared-quick.log"
+  if (Test-Path $log) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+  Write-Host "Starting cloudflared quick tunnel -> http://localhost:3000 (log: $log)" -ForegroundColor Cyan
+  Start-Process -FilePath "cloudflared" `
+    -ArgumentList @("tunnel", "--url", "http://localhost:3000") `
+    -RedirectStandardOutput $log -RedirectStandardError $log `
+    -NoNewWindow -PassThru | Out-Null
+  # cloudflared prints the free URL to stderr, ~5-15s in. Poll for it.
+  for ($i = 0; $i -lt 40; $i++) {
+    Start-Sleep -Seconds 2
+    if (Test-Path $log) {
+      $txt = [System.IO.File]::ReadAllText($log)
+      $m = [regex]::Match($txt, 'https://[a-z0-9-]+\.trycloudflare\.com')
+      if ($m.Success) { return $m.Value.TrimEnd('/') }
+    }
+  }
+  Write-Error "cloudflared started but the free URL did not appear in $log after 80s. Open $log and check."
+  exit 1
+}
+
+function Test-Reachable([string]$liveHost) {
+  # The Cloudflare edge can lag a brand-new subdomain for a few minutes;
+  # retry so a still-propagating host does not read as a failure.
+  for ($i = 0; $i -lt 30; $i++) {
+    try {
+      $r = Invoke-WebRequest -Uri "$liveHost/xt.js" -UseBasicParsing -TimeoutSec 15
+      if ($r.StatusCode -eq 200) {
+        Write-Host "  Reachable: $liveHost/xt.js -> 200" -ForegroundColor Green
+        return $true
+      }
+      Write-Host "  attempt $($i+1): status $($r.StatusCode) (edge may still be warming up)..." -ForegroundColor DarkYellow
+    } catch {
+      Write-Host "  attempt $($i+1): not reachable yet ($($_.Exception.Message))" -ForegroundColor DarkYellow
+    }
+    Start-Sleep -Seconds 5
+  }
+  Write-Host "  WARNING: $liveHost still not reachable after 150s. If it was just" -ForegroundColor Red
+  Write-Host "  created, wait a couple of minutes and retry; if it is an OLD" -ForegroundColor Red
+  Write-Host "  subdomain with no cloudflared bound to it, run: .\scripts\point-tunnel.ps1  (no arg)" -ForegroundColor Red
+  return $false
+}
+
+# ---- resolve the live host --------------------------------------------
+if ($args.Count -ge 1 -and $args[0]) {
+  $liveHost = $args[0].Trim().TrimEnd('/')
+  if ($liveHost -notmatch '^https?://') { $liveHost = "https://" + $liveHost }
+  Write-Host "Using provided live host: $liveHost" -ForegroundColor Cyan
+} else {
+  Write-Host "No host given - starting a FRESH cloudflared quick tunnel..." -ForegroundColor Cyan
+  $liveHost = Get-Fresh-CloudFlared-Host
+  Write-Host "New live host: $liveHost" -ForegroundColor Green
+}
+
+# ---- point everything at it -------------------------------------------
+Write-Host "Re-pointing .env + all active webhook connections to $liveHost ..." -ForegroundColor Cyan
+Update-EnvBase $liveHost
+& pnpm webhooks:refresh-url $liveHost   # explicit base (also already in .env)
+
+Write-Host "Verifying reachability of $liveHost ..." -ForegroundColor Cyan
+Test-Reachable $liveHost | Out-Null
+
+# ---- tell the PO exactly what to paste ---------------------------------
+Write-Host ""
+Write-Host "=== PASTE THESE INTO THE DASHBOARD (this rotation) ===" -ForegroundColor Green
+Write-Host "CashFree Cracckify : $liveHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmwvtrsn70011izp8r2m99eru"
+Write-Host "CashFree-test      : $liveHost/api/webhooks/cashfree?client=cl_fml-new&conn=cmx092w6k000vizs0yjlq9p2d"
+Write-Host " (all 6 active connections - flexi / lovable / tagmango / both cashfree -"
+Write-Host "  were re-pointed in the refresh output above; the app UI Admin ->"
+Write-Host "  Webhooks & API keys shows the current URLs.)"
+Write-Host ""
+Write-Host "Next: in the CashFree dashboard, update the Cracckify webhook URL to the line"
+Write-Host "above, then Send Test Webhook / drive a real payment -> a receipt should"
+Write-Host "land in /cashfree-leads. If the tunnel rotates again, just re-run this script."
+
+--- END scripts/point-tunnel.ps1 ---
+
+PART B — WIRE IT INTO pnpm (add to package.json "scripts")
+  "tunnel:point":  "powershell -ExecutionPolicy Bypass -File scripts/point-tunnel.ps1"
+  "tunnel:start":  "cloudflared tunnel --url http://localhost:3000"
+The PO can now:
+  pnpm tunnel:point <LIVE-HOST>   # point everything at a host already running
+  pnpm tunnel:point               # start fresh + point (full auto)
+Confirm `pnpm tunnel:point --help`-style invocation works: pnpm forwards
+trailing args to the script, so `pnpm tunnel:point https://word.trycloudflare.com`
+passes the host to point-tunnel.ps1 $args[0].
+
+============================================================================
+PART C — VERIFY (PO runs in their own terminal; this sandbox has NO egress,
+          so it cannot test trycloudflare URLs — the PO does the final check)
+============================================================================
+  1. Start the tunnel:  pnpm tunnel:start          (a new free URL is printed)
+       - or just run the full auto path:  pnpm tunnel:point
+  2. Open {live-host}/ in a browser -> shows /login (307), NOT a 404.
+     {live-host}/xt.js -> 200. (If 404 for a few minutes = edge lag, wait;
+     if it was a stale subdomain with no tunnel, re-run `pnpm tunnel:point`.)
+  3. CashFree dashboard -> update the Cracckify webhook URL to the printed
+     line -> Send Test Webhook / drive one real payment.
+  4. In the repo, the NEWEST cl_fml-new/cashfree WebhookLog row must be
+     status "processed" (NOT "failed", NOT 404) and /cashfree-leads shows
+     the receipt with phone/email/amount (+ ad account once a real UTM'd
+     payment lands).
+  5. Idempotency: run `pnpm tunnel:point <same-host>` again -> refresh
+     reports updated=0 unchanged=6.
+
+============================================================================
+DOCS + COMMIT
+============================================================================
+DECISIONS.md: D-31 — "CloudFlare free quick tunnels rotate on every restart;
+  .env + 6 WebhookEndpoint rows + the CashFree dashboard all remember one
+  subdomain, so a rotation 404s every external webhook. Added
+  scripts/point-tunnel.ps1 (+ pnpm tunnel:point / tunnel:start): one command
+  re-points .env + all active connections to the current live host, verifies
+  reachability (retry for edge propagation lag), and prints the dashboard URLs
+  to paste. Within quick-tunnel this is self-heal, not a fixed URL — a stable
+  non-rotating host needs a registered domain (named tunnel) or Vercel (G10);
+  documented, not built here."
+SESSION_REPORT.md + GOLIVE_STATUS.md: note the self-heal command.
+
+COMMIT: ONE [REVIEW] commit containing ONLY:
+  - scripts/point-tunnel.ps1
+  - package.json (the two script entries)
+  - DECISIONS.md / SESSION_REPORT.md / GOLIVE_STATUS.md
+Do NOT commit .env / dev.db / .next / scratch (the .env edit is local-only,
+  gitignored). This touches external-facing ops (not auth) but gate it as
+  [REVIEW] anyway since it re-points every live webhook.
+
+A5 gate: pnpm typecheck 0 · pnpm build 0 · pnpm test 0. (The .ps1 is not
+  typechecked by tsc; just confirm it is syntactically valid PowerShell —
+  `powershell -NoProfile -Command "Get-Command .\scripts\point-tunnel.ps1"`
+  parses it.)
+
+============================================================================
+WHEN THE PO GETS A DOMAIN (documented, NOT built — the named-tunnel path)
+============================================================================
+Record in DECISIONS D-31 as the "permanent fix" so the next session can act:
+  1. Add a domain to the CloudFlare account (DNS) — or buy one.
+  2. cloudflared tunnel login
+     cloudflared tunnel create xacqora-track          (id)
+     cloudflared tunnel route-dns xacqora-track.xaccq-track.com <id>
+     cloudflared tunnel run xacqora-track            (fixed, no rotation)
+  3. Set .env PUBLIC_BASE_URL to https://xacqora-track.xaccq-track.com,
+     run pnpm tunnel:point once, and the CashFree URL stops rotating.
+(The named tunnel `xacqora-prod` already exists but its DNS did not
+resolve because `xaccq-track.com` is not registered in the account.)
+
+ENV NOTE: PowerShell; run scripts with -ExecutionPolicy Bypass if blocked.
+Never run next dev next to prod.
+
+End the session with: (a) the [REVIEW] commit SHA, (b) proof
+`pnpm tunnel:point` re-points the 6 rows + .env (idempotent second run =
+0 updates), (c) the printed CashFree Cracckify URL, (d) confirmation the
+script parses clean, (e) a one-line reminder that a stable URL still needs a
+domain (named tunnel / Vercel).

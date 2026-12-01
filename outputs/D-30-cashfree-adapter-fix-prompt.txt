@@ -1,0 +1,165 @@
+D-30 — Make the CashFree adapter accept real CashFree webhooks (signature + payload)
+
+CONTEXT (read first — this is capture-first, NOT an over-fit)
+-------------------------------------------------------------
+D-29 already fixed the middleware 307 so /api/webhooks/cashfree is reachable.
+The pipeline itself is proven: WebhookLog cmx2v4h3 (the nested sample,
+secret "shared", status "processed") shows a verified CashFree-shaped event
+lands a receipt. So the app is fine.
+
+What's NOT proven: that a REAL CashFree webhook verifies + parses. We do NOT
+yet have a captured genuine CashFree signature, and I could not confirm
+CashFree's exact S2S signature scheme. So do NOT hardcode a single scheme or
+a single payload shape. Instead:
+  (a) make verify() tolerant (accept both signature forms, always HMAC over
+      the RAW body bytes),
+  (b) make parse() tolerant (extract identity/amount/status from BOTH the
+      nested `data` shape and the flat spaced-key shape),
+  (c) capture a real event to confirm, then tighten if the capture differs.
+
+The one "failed" row in the DB (cmwx34b9, cl_fml-new, cashfree,
+"verification failed") was a Hand-POSTed / CashFree test-webhook sample with
+placeholder values ("Payment Status":"order status", "Phone":"1234567890")
+and NO valid signature — so its failure is expected and it does NOT tell us
+what a genuine CashFree signature looks like. Treat it only as evidence that
+the flat spaced-key shape exists, not as the authoritative scheme.
+
+ALSO FIX A LATENT TRAP (do this too):
+  .env currently has PUBLIC_BASE_URL="https://xacqora-track.xaccq-track.com"
+  which is the NAMED tunnel whose domain (xaccq-track.com) is NOT registered
+  in the Cloudflare account → it does NOT resolve (nslookup = Non-existent).
+  Because resolveWebhookBase() uses PUBLIC_BASE_URL, any "Refresh URLs" or any
+  NEW connection created would point at that dead host. The currently-live
+  host is a QUICK tunnel (rotates on every cloudflared restart).
+
+REPO: D:\Xacq-Track (Next.js 15, Prisma SQLite, pnpm, master)
+LATEST COMMIT: 6325682 (D-29)
+prod = next start :3000 + cloudflared. NEVER next dev next to prod.
+
+============================================================================
+PART A — CODE FIX (the ticket)
+============================================================================
+File to edit: src/lib/adapters/payments.ts  (cashfreeAdapter only)
+
+A1. verify() — tolerant signature check, always over the RAW body.
+    CashFree sends the signature in the `cf-signature` header. Two possible
+    schemes are in the wild / unconfirmed, so accept EITHER:
+        expected1 = hmacHex(secret, rawBody)              // no timestamp
+        expected2 = hmacHex(secret, ts + ":" + rawBody)   // with cf-timestamp
+    where ts = headers["cf-timestamp"] (only present in scheme 2).
+    CRITICAL: HMAC must be over headers.rawBody (the EXACT request text the
+    route stores), NEVER JSON.stringify(parsedBody) — re-stringifying can
+    change byte order/whitespace and silently break the HMAC.
+    Keep timing-safe compare (safeEqual) for both candidates.
+    Pseudocode:
+        if (!secret) return true;                 // unsigned dev default
+        const provided = headers["cf-signature"];
+        if (!provided) return false;
+        const raw = headers.rawBody;
+        if (raw === undefined) return false;      // can't verify w/o raw bytes
+        const ts = headers["cf-timestamp"] ?? "";
+        return safeEqual(hmacHex(secret, raw), provided)
+            || safeEqual(hmacHex(secret, ts + ":" + raw), provided);
+    (Update the module comment so it says the scheme is "tolerant — confirm
+     against a live capture in D-30 verification" rather than asserting one.)
+
+A2. parse() — handle BOTH shapes and map status correctly.
+    Detect shape, then extract:
+      - Nested/production shape (current CASHFREE_SAMPLE):
+          data.transactionId, data.orderId, data.amount, data.currency,
+          data.status, data.customerDetails.{phone,name}, data.customerEmail,
+          data.description, payload.eventDate
+      - Flat / spaced-key shape (the captured test sample):
+          "Order ID"|"Transaction ID"  -> gatewayTxnId
+          "Final Amount Paid"|"Product Price" -> amount (prefer Final)
+          "Currency" -> currency (upper-case)
+          "Phone","Email","Customer Name","Product"
+          "Payment Status" -> status
+          "Order Date" -> occurredAt
+    Status map (case-insensitive, cover real CF values + the placeholder):
+      SUCCESS / CAPTURED / PAID                 -> "paid"
+      FAILED  / FAILURE / REFUNDED / REFUND_*   -> "refunded" (if refund
+                                                     wording) else "failed"
+      PENDING                                    -> "pending"
+      "order status" (CashFree test placeholder) -> "pending"
+      anything else                              -> "pending"
+    Build type from status exactly as today (paid->payment_success,
+    failed->payment_failed, refunded->refund). Carry `meta` with any
+    unmapped keys (like FlexiFunnels does) so no field is lost, and keep
+    `raw` = the full payload.
+    Keep gateway:"cashfree", currency default "INR".
+
+A3. Update CASHFREE_SAMPLE to the flat spaced-key captured shape (the real
+    thing the dashboard test sends), and add a SECOND constant
+    CASHFREE_NESTED_SAMPLE for the production `data` shape so tests cover both.
+
+A4. Tests (tests/ — follow the repo's existing adapter test file/pattern):
+    - flat spaced-key sample parses: gatewayTxnId="5ffc2ea…", amount=100,
+      currency="INR", phone="1234567890", email="someone@example.com",
+      status "pending" (from "order status"), type "payment_failed" NOT set —
+      it should be "pending" -> type "checkout_started"? No: pending is not a
+      payment_success; keep it non-terminal (do NOT fabricate a purchase).
+    - nested sample still parses identically to before (back-compat).
+    - verify(): correct hmacHex(secret, rawBody) passes; correct
+      hmacHex(secret, ts+":"+rawBody) passes; wrong signature fails;
+      missing cf-signature fails; no secret returns true (unsigned).
+    - status map: SUCCESS/PAID->paid, FAILED->failed, REFUNDED->refunded,
+      PENDING->pending, "order status"->pending, unknown->pending.
+
+A5. pnpm typecheck && pnpm test && pnpm build — all green.
+
+COMMIT: ONE [REVIEW] commit touching ONLY src/lib/adapters/payments.ts +
+its test file + the 3 docs (DECISIONS.md D-30, SESSION_REPORT.md,
+GOLIVE_STATUS.md). Message:
+  "D-30: cashfreeAdapter tolerant verify (both CF signature schemes, raw-body
+   HMAC) + dual-shape parse (nested data + flat spaced-key) + status map
+   incl 'order status' placeholder; capture-first, tighten after live event"
+No .env/dev.db/.next/scratch in the commit.
+
+============================================================================
+PART B — CONFIG FIX (the PUBLIC_BASE_URL trap) — separate, tiny commit
+============================================================================
+Do this in the SAME session but a SEPARATE commit (do NOT mix into A):
+  B1. Find the CURRENT live quick-tunnel host (the one cloudflared printed
+      on the most recent start, e.g. https://creatures-horizon-…
+      .trycloudflare.com — re-verify; quick tunnels ROTATE).
+  B2. Set .env PUBLIC_BASE_URL to that live host (or leave it empty so new
+      connections fall back deliberately — but do NOT leave the dead named
+      host). Note in .env.example the key stays empty (values gitignored).
+  B3. In the app, Admin → Webhooks & API keys → "Refresh URLs" so every
+      ACTIVE connection (incl. the CashFree cmwvtrsn70011izp8r2m99eru) points
+      at the live host.
+  B4. Copy that live inboundUrl and put it in the CashFree dashboard webhook.
+  COMMIT: ONE [REVIEW] commit for the doc + any re-point notes (.env is
+  gitignored, so this commit is the doc change; the .env edit itself is
+  local-only).
+
+============================================================================
+PART C — LIVE CAPTURE (PO, in the CashFree DASHBOARD — after A+B)
+============================================================================
+  C1. CashFree dashboard → Settings → Webhooks: the URL is the live
+      cmwvtrsn70011izp8r2m99eru inboundUrl, events = payment.success +
+      payment.failed (+ refund if available). Save.
+  C2. Click CashFree "Send Test Webhook" AND/OR drive one REAL test payment
+      (the real purchase flow with UTM so attribution + /cashfree-leads show
+      ad account).
+  C3. Confirm in the app: Admin → Webhooks & API keys → cmwvtrsn70011izp8r2m99eru
+      shows a recent "ok" (lastReceivedAt moving), and /cashfree-leads shows
+      the receipt with phone/email/amount/UTM/ad account.
+  C4. In the repo, inspect the NEWEST WebhookLog row for cl_fml-new/cashfree:
+      read its rawPayload + the WebhookConnectionLog.status. If it's "failed",
+      dump the exact `cf-signature` CashFree actually sent (the WebhookLog
+      stores rawPayload; add a throwaway read to capture the signature
+      header IF verify still fails — that's the capture that lets us TIGHTEN
+      verify() to the exact scheme in a follow-up D-31, and confirm parse()).
+
+VERIFY before closing:
+  - (a) the two commits' SHAs,
+  - (b) a real CashFree event landing "processed"/"ok" (not 307, not
+        "verification failed"),
+  - (c) PUBLIC_BASE_URL no longer points at the dead named host,
+  - (d) /cashfree-leads receipt with UTM + ad account,
+  - (e) if any event still fails, the CAPTURED signature + payload to feed D-31.
+
+ENV NOTE: PowerShell — separate lines; never run next dev next to prod;
+restart prod after the D-30 build.

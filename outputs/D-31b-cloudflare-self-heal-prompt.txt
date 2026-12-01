@@ -1,0 +1,264 @@
+D-31b — CloudFlare quick-tunnel self-heal, REWRITTEN in TypeScript (drop the
+fragile .ps1 that failed with "powershell is not recognized")
+
+WHY THIS REPLACES THE .PS1 VERSION
+----------------------------------
+The first D-31 used scripts/point-tunnel.ps1 + `pnpm tunnel:point` =
+`powershell -ExecutionPolicy Bypass -File scripts/point-tunnel.ps1`. It failed
+two ways:
+  1. pnpm spawned `powershell` and, in the PO's shell, the executable was not
+     resolvable -> "The term 'powershell' is not recognized as the name of a
+     cmdlet, function, script file, or operable program."
+  2. A .ps1 with PowerShell block comments (<# #>) + backticks is encoding/
+     parse-fragile under Windows PowerShell 5.1.
+
+The repo ALREADY runs `tsx scripts/*.ts` (see `webhooks:refresh-url` =
+`tsx scripts/refresh-webhook-urls.ts`, which works). So we do the same thing in
+TypeScript: no PowerShell, no execution policy, no .ps1 encoding, no
+"powershell not found". Same job, far more reliable.
+
+REPO: D:\Xacq-Track (Next.js 15, Prisma SQLite, pnpm, master). Latest commit
+d7a5544 (D-30). prod = next start :3000 + cloudflared. NEVER next dev next to
+prod.
+
+============================================================================
+PART A — DELETE THE .PS1, ADD THE TSX SCRIPT
+============================================================================
+A1. DELETE `scripts/point-tunnel.ps1` (if the earlier D-31 created it).
+    `git rm --cached` / just remove the file; do not commit it.
+
+A2. CREATE `scripts/point-tunnel.ts` EXACTLY as below.
+
+--- BEGIN scripts/point-tunnel.ts (create verbatim) ---
+/**
+ * D-31 — CloudFlare quick-tunnel self-heal. TSX, NOT PowerShell.
+ *
+ * A FREE quick-tunnel subdomain rotates on every cloudflared restart / reboot.
+ * Three places remember one specific subdomain string:
+ *   (1) .env  PUBLIC_BASE_URL
+ *   (2) every active WebhookEndpoint.inboundUrl in the DB (6 rows)
+ *   (3) the URLs pasted into the CashFree / Flexi / Lovable / TagMango dashboards
+ * When the tunnel rotates, all three point at a dead subdomain -> external
+ * providers hit a Cloudflare 404 -> "no received events". This script re-syncs
+ * all of them to the current live host in one command and prints the fresh
+ * dashboard URLs to paste.
+ *
+ * Usage (run from D:\Xacq-Track):
+ *   pnpm tunnel:point <LIVE-HOST>   # re-point .env + all webhooks at a host
+ *                                    # you already see running (RECOMMENDED)
+ *   pnpm tunnel:point               # start a fresh cloudflared, capture its
+ *                                    # host, then re-point (auto; best-effort)
+ *
+ * NOTE: within quick tunnels this is a SELF-HEAL loop, not a fixed URL. A
+ * stable non-rotating host needs a registered domain (named tunnel) or Vercel
+ * (G10) — documented at the END, not built here.
+ */
+import { readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prisma } from "../src/lib/prisma";
+import { refreshWebhookInboundUrls } from "../src/lib/integrations";
+
+// Load .env like the other tsx scripts (a bare tsx process doesn't auto-load).
+function loadDotEnv(): void {
+  try {
+    for (const line of readFileSync(".env", "utf8").split(/\r?\n/)) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line.trim());
+      if (!m || line.trim().startsWith("#")) continue;
+      let v = m[2].trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+      if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+    }
+  } catch {
+    /* .env absent -> env fallbacks still apply */
+  }
+}
+
+const COLORS: Record<string, string> = { white: "37", green: "32", yellow: "33", red: "31", cyan: "36" };
+const log = (s: string, color = "white") => console.log(`\x1b[${COLORS[color] ?? "37"}m${s}\x1b[0m`);
+
+/** Rewrite ONLY the PUBLIC_BASE_URL line in .env (all other keys untouched). */
+function updateEnvBase(liveHost: string): void {
+  const lines = readFileSync(".env", "utf8").split(/\r?\n/);
+  let found = false;
+  const out = lines.map((l) => (l.trimStart().startsWith("PUBLIC_BASE_URL=") ? (found = true, `PUBLIC_BASE_URL="${liveHost}"`) : l));
+  if (!found) out.push(`PUBLIC_BASE_URL="${liveHost}"`);
+  writeFileSync(".env", out.join("\n") + "\n", "utf8");
+  log("  .env PUBLIC_BASE_URL -> " + liveHost, "green");
+}
+
+/** Re-point every ACTIVE webhook connection to the host (idempotent, D-13a logic). */
+async function rePointWebhooks(liveHost: string): Promise<void> {
+  const r = await refreshWebhookInboundUrls(prisma, { explicitBase: liveHost });
+  log(`  webhook connections re-pointed: updated=${r.updated} unchanged=${r.unchanged} (total ${r.rows.length})`, "green");
+}
+
+/** Verify the host is actually up (retry for CloudFlare edge propagation lag). */
+async function testReachable(liveHost: string): Promise<boolean> {
+  for (let i = 0; i < 30; i++) {
+    try {
+      const res = await fetch(`${liveHost}/xt.js`, { signal: AbortSignal.timeout(15000) });
+      if (res.status === 200) { log(`  Reachable: ${liveHost}/xt.js -> 200`, "green"); return true; }
+      log(`  attempt ${i + 1}: status ${res.status} (edge may still be warming up)...`, "yellow");
+    } catch {
+      log(`  attempt ${i + 1}: not reachable yet`, "yellow");
+    }
+    await new Promise((res) => setTimeout(res, 5000));
+  }
+  log("  WARNING: still not reachable after 150s.", "red");
+  log("  - If this host was just created, wait a couple of minutes and re-run.", "red");
+  log("  - If it is an OLD subdomain with no cloudflared bound to it, re-run: pnpm tunnel:point  (no arg).", "red");
+  return false;
+}
+
+/** Best-effort: start a fresh cloudflared quick tunnel and capture its free URL. */
+async function getFreshCloudFlaredHost(): Promise<string> {
+  const logFile = join(tmpdir(), "cloudflared-quick.log");
+  try { writeFileSync(logFile, "", "utf8"); } catch {}
+  log("Starting cloudflared quick tunnel -> http://localhost:3000 (log: " + logFile + ")", "cyan");
+  const child = spawn("cloudflared", ["tunnel", "--url", "http://localhost:3000"], { stdio: ["ignore", "pipe", "pipe"] });
+  let acc = "";
+  const onData = (c: Buffer) => { acc += c.toString(); };
+  child.stdout?.on("data", onData);
+  child.stderr?.on("data", onData);
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const m = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(acc);
+      if (m) { clearInterval(timer); resolve(m[0].replace(/\/+$/, "")); return; }
+      if (Date.now() - started > 80000) {
+        clearInterval(timer);
+        log("cloudflared started but the free URL did not appear in 80s.", "red");
+        log("Fallback: run `pnpm tunnel:start` in a tab, copy its URL, then `pnpm tunnel:point <url>`.", "red");
+        reject(new Error("cloudflared free URL not captured"));
+      }
+    }, 2000);
+    child.on("error", (e) => { clearInterval(timer); reject(e); });
+  });
+}
+
+async function main() {
+  loadDotEnv();
+  // Prefer an explicit https:// arg; else auto-start a fresh tunnel.
+  const hostArg = process.argv.find((a) => /^https?:\/\//.test(a)) || process.argv[2];
+  let liveHost: string;
+  if (hostArg) {
+    liveHost = hostArg.trim().replace(/\/+$/, "");
+    if (!/^https?:\/\//.test(liveHost)) liveHost = "https://" + liveHost;
+    log("Using provided live host: " + liveHost, "cyan");
+  } else {
+    log("No host given - starting a FRESH cloudflared quick tunnel...", "cyan");
+    liveHost = await getFreshCloudFlaredHost();
+    log("New live host: " + liveHost, "green");
+  }
+
+  log("Re-pointing .env + all active webhook connections to " + liveHost + " ...", "cyan");
+  updateEnvBase(liveHost);
+  await rePointWebhooks(liveHost);
+  log("Verifying reachability of " + liveHost + " ...", "cyan");
+  await testReachable(liveHost);
+
+  // Print the CURRENT live webhook URLs (post-refresh, already host+conn) so
+  // the PO copies the exact strings including the &conn= id per connection.
+  const active = await prisma.webhookEndpoint.findMany({
+    where: { active: true },
+    orderBy: [{ platform: "asc" }, { label: "asc" }],
+  });
+  log("");
+  log("=== PASTE THESE INTO EACH DASHBOARD (this rotation) ===", "green");
+  for (const ep of active) log(`[${ep.platform} / ${ep.label}] ${ep.inboundUrl}`, "green");
+  log("");
+  log("Next: update the CashFree Cracckify webhook URL to the [cashfree/Cracckify] line", "white");
+  log("above, then Send Test Webhook / drive a real payment -> a receipt lands in /cashfree-leads.", "white");
+  log("When the tunnel rotates again, just re-run: pnpm tunnel:point  (or pnpm tunnel:point <url>)", "yellow");
+}
+
+main().catch(async (e) => {
+  log("tunnel:point FAILED: " + ((e as any)?.message ?? String(e)), "red");
+  try { await prisma.$disconnect(); } catch {}
+  process.exit(1);
+});
+--- END scripts/point-tunnel.ts ---
+
+A3. Sanity-check the TS compiles: `pnpm typecheck` (it imports
+    ../src/lib/prisma + ../src/lib/integrations — same pattern as the existing
+    refresh-webhook-urls.ts, so it must type-check).
+
+============================================================================
+PART B — FIX THE pnpm SCRIPTS (drop everything PowerShell)
+============================================================================
+In package.json "scripts", make it:
+  "tunnel:point": "tsx scripts/point-tunnel.ts",
+  "tunnel:start": "cloudflared tunnel --url http://localhost:3000"
+Remove any earlier `powershell ...` value for tunnel:point and delete the
+scripts/point-tunnel.ps1 reference. pnpm forwards trailing args, so:
+  pnpm tunnel:point https://some-word.trycloudflare.com   -> host auto-detected
+  pnpm tunnel:point                                          -> auto-start + capture
+
+============================================================================
+PART C — VERIFY (PO runs on their own machine; this sandbox has NO egress,
+          so it cannot reach trycloudflare URLs — the PO does the final check)
+============================================================================
+  1. pnpm tunnel:start            (new free URL is printed)
+     — or the full auto path:  pnpm tunnel:point
+  2. pnpm tunnel:point <LIVE-HOST>   -> .env updated, 6 webhooks re-pointed,
+     reachability check runs, and it PRINTS the current dashboard URLs.
+  3. Open {live-host}/ in a browser -> /login (307), NOT 404. {live-host}/xt.js -> 200.
+     (404 for a few minutes = edge lag, wait; stale subdomain with no tunnel = re-run.)
+  4. CashFree dashboard -> set the Cracckify URL to the printed [cashfree/Cracckify]
+     line -> Send Test Webhook / drive one real payment.
+  5. The NEWEST cl_fml-new/cashfree WebhookLog row must be "processed"
+     (not "failed", not 404), and /cashfree-leads shows the receipt.
+  6. Idempotency: re-run pnpm tunnel:point <same-host> -> refresh reports
+     updated=0 unchanged=6.
+
+============================================================================
+DOCS + COMMIT
+============================================================================
+DECISIONS.md: D-31 — "CloudFlare free quick tunnels rotate on every restart;
+  .env + the 6 WebhookEndpoint rows + the provider dashboards all remember one
+  subdomain, so a rotation 404s every external webhook. Added
+  scripts/point-tunnel.ts (+ pnpm tunnel:point / tunnel:start): one command
+  re-points .env + all active connections to the current live host, verifies
+  reachability (retry for edge propagation lag), and prints the dashboard URLs
+  to paste. Implemented in TSX, NOT .ps1: a prior PowerShell version failed
+  because `powershell` was not resolvable in the PO's shell and .ps1 block
+  comments are encoding-fragile under Windows PowerShell 5.1. Within quick
+  tunnels this is self-heal, not a fixed URL — a stable non-rotating host
+  needs a registered domain (named tunnel) or Vercel (G10); documented, not
+  built here."
+SESSION_REPORT.md + GOLIVE_STATUS.md: note the self-heal command
+(`pnpm tunnel:point`).
+
+COMMIT: ONE [REVIEW] commit containing ONLY:
+  - scripts/point-tunnel.ts   (new)
+  - package.json              (tunnel:point / tunnel:start via tsx)
+  - DECISIONS.md / SESSION_REPORT.md / GOLIVE_STATUS.md
+  - deletion of scripts/point-tunnel.ps1 (if it was committed)
+Do NOT commit .env / dev.db / .next / scratch (.env edit is local-only,
+  gitignored). Gate as [REVIEW] (it re-points every live webhook).
+
+A5 gate: pnpm typecheck 0 · pnpm build 0 · pnpm test 0.
+
+============================================================================
+WHEN THE PO GETS A DOMAIN (documented, NOT built — the named-tunnel path)
+============================================================================
+Record in DECISIONS D-31 as the "permanent fix":
+  1. Add/own a domain on CloudFlare (buy or bring DNS).
+  2. cloudflared tunnel login
+     cloudflared tunnel create xacqora-track
+     cloudflared tunnel route-dns xacqora-track.xaccq-track.com <id>
+     cloudflared tunnel run xacqora-track            (fixed, no rotation)
+  3. .env PUBLIC_BASE_URL = https://xacqora-track.xaccq-track.com,
+     run pnpm tunnel:point once -> the CashFree URL stops rotating.
+(the named tunnel `xacqora-prod` exists but its DNS never resolved because
+ xaccq-track.com is not registered in the account.)
+
+ENV NOTE: Windows; run pnpm normally. Never run next dev next to prod.
+
+End the session with: (a) the [REVIEW] commit SHA, (b) proof `pnpm tunnel:point
+<host>` re-points the 6 rows + .env and an idempotent second run = 0 updates,
+(c) the printed [cashfree/Cracckify] URL, (d) confirmation .ps1 is gone and the
+tsx path type-checks, (e) a one-line reminder that a truly stable URL still
+needs a domain (named tunnel / Vercel).
