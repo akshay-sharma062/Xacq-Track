@@ -51,6 +51,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ pla
     return NextResponse.json({ error: `unknown platform '${platform}'` }, { status: 404 });
   }
 
+  // --- Zoom validationToken echo (must happen BEFORE any other parsing) ---
+  // Zoom sends { "validationToken": "<token>" } as a POST body during URL
+  // verification. We must echo it back verbatim with Content-Type: application/json
+  // so the URL passes validation (Zoom validates both the JSON body AND the CT header).
+  const rawBody = await req.text();
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (parsed.validationToken) {
+      return NextResponse.json({ validationToken: parsed.validationToken }, {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+  } catch {
+    // not valid JSON — fall through to normal processing
+  }
+
   const clientParam = req.nextUrl.searchParams.get("client");
   if (!clientParam) {
     return NextResponse.json({ error: "?client=<clientId> required" }, { status: 400 });
@@ -81,7 +97,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ pla
     return NextResponse.json({ error: "rate limit exceeded" }, { status: 429, headers: { "Retry-After": "60" } });
   }
 
-  const rawBody = await req.text();
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
   headers.rawBody = rawBody;

@@ -120,11 +120,13 @@ export type Action =
   // projects, read the visitor/IP analytics, export). SECURITY SURFACE —
   // owner + admin only; the public /api/tracker/ingest is NOT admin-gated
   // (it's the tracker script's public endpoint), the ADMIN screens are.
-  | "admin_tracker";
+  | "admin_tracker"
+  // Backup: owner + admin can create/rotate/verify DB backups.
+  | "admin_backup";
 
 const MATRIX: Record<Role, Action[]> = {
-  owner: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker"],
-  admin: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker"],
+  owner: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup"],
+  admin: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup"],
   media_buyer: ["view", "export", "send_capi", "pull_meta"],
   sales_rep: ["view", "view_phone", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate"],
   viewer: ["view"], // read-only (client portal default, spec 5.10)

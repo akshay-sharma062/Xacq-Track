@@ -98,6 +98,7 @@ export async function bootstrapInto(prisma: PrismaClient): Promise<void> {
     await prisma.$transaction([
       prisma.creative.deleteMany({ where: { adMetaId: { in: ads } } }),
       prisma.spend.deleteMany({ where: { adAccountId: a.id } }),
+      prisma.liveRange.deleteMany({ where: { adAccountId: a.id } }),
       prisma.ad.deleteMany({ where: { adAccountId: a.id } }),
       prisma.adSet.deleteMany({ where: { adAccountId: a.id } }),
       prisma.adCampaign.deleteMany({ where: { adAccountId: a.id } }),

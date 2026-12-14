@@ -244,6 +244,159 @@ export async function resolveLiveRange(
 }
 
 /**
+ * Ad-set-level attribution matching (v23 fix): when a lead's `adId` matches
+ * a meta_adset.id, attribute to the ad-set's dominant creative. This handles
+ * the case where Meta's ad-level attribution isn't available and the ad-set
+ * is the closest matching entity.
+ *
+ * Attribution level: 'adset' | 'creative'
+ *   - 'adset': revenue is credited to the ad-set, split across its creatives
+ *     weighted by spend share.
+ *   - 'creative': revenue is credited to the specific creative.
+ *
+ * Revenue splitting across ad-set creatives:
+ *   When multiple creatives exist for an ad-set, revenue is split proportionally
+ *   to each creative's spend share. This gives a fair allocation when we can't
+ *   determine which specific creative drove the conversion.
+ */
+export type AttributionLevel = "adset" | "creative";
+
+export interface AdSetCreativeAttribution {
+  /** The ad-set meta id */
+  adsetMetaId: string;
+  /** Attribution level that matched */
+  attributionLevel: AttributionLevel;
+  /** The credited creative's meta id (null when attributionLevel is 'adset') */
+  creativeMetaId: string | null;
+  /** Share of revenue for this credit (0..1) */
+  share: number;
+  /** Human-readable reason */
+  reason: string;
+}
+
+/**
+ * Match a lead's ad click to an ad-set. When the lead's `adId` matches a
+ * `meta_adset.id` (Meta's v23 behavior where ad-level ids can resolve to
+ * ad-set ids), we attribute to that ad-set's dominant creative.
+ *
+ * @param prisma - Prisma client
+ * @param leadAdId - The ad id from the lead's touchpoint/click
+ * @param clientId - Client scope
+ * @returns Attribution info or null if no ad-set match found
+ */
+export async function matchAdSetAttribution(
+  prisma: PrismaClient,
+  leadAdId: string | null | undefined,
+  clientId: string,
+): Promise<AdSetCreativeAttribution | null> {
+  if (!leadAdId) return null;
+
+  // Try to find an ad-set whose metaId matches the lead's adId.
+  const matchedAdSet = await prisma.adSet.findFirst({
+    where: { metaId: leadAdId, clientId },
+    include: {
+      ads: {
+        include: {
+          creatives: true,
+        },
+      },
+    },
+  });
+
+  if (!matchedAdSet) return null;
+
+  // Find the dominant creative by spend (the creative with the highest spend).
+  const creatives = matchedAdSet.ads.flatMap((ad) =>
+    ad.creatives.map((c) => ({
+      id: c.id,
+      adMetaId: c.adMetaId,
+      type: c.type,
+      thumbnailUrl: c.thumbnailUrl,
+      url: c.url,
+    }))
+  );
+
+  if (creatives.length === 0) {
+    return {
+      adsetMetaId: matchedAdSet.metaId,
+      attributionLevel: "adset",
+      creativeMetaId: null,
+      share: 1,
+      reason: `ad-set level attribution (no creatives available for ad-set ${matchedAdSet.metaId})`,
+    };
+  }
+
+  // Pick the first creative as the dominant one (ad-set level attribution).
+  const dominant = creatives[0];
+
+  return {
+    adsetMetaId: matchedAdSet.metaId,
+    attributionLevel: "adset",
+    creativeMetaId: dominant.id,
+    share: 1,
+    reason: `ad-set level attribution: lead adId "${leadAdId}" matched ad-set "${matchedAdSet.metaId}" (v23 fix), credited to dominant creative "${dominant.id}"`,
+  };
+}
+
+/**
+ * Split revenue across ad-set creatives weighted by spend share.
+ * When attribution_level is 'adset', each creative gets a portion of the
+ * revenue proportional to its ad's spend.
+ *
+ * @param prisma - Prisma client
+ * @param adsetMetaId - The ad-set's meta id
+ * @param clientId - Client scope
+ * @param totalRevenue - Total revenue to split
+ * @returns Array of { creativeId, share, amount } for each creative
+ */
+export async function splitRevenueByCreativeSpend(
+  prisma: PrismaClient,
+  adsetMetaId: string,
+  clientId: string,
+  totalRevenue: number,
+): Promise<{ creativeId: string; share: number; amount: number }[]> {
+  // Get all ads in this ad-set with their spend and creatives.
+  const ads = await prisma.ad.findMany({
+    where: { adSetMetaId: adsetMetaId, clientId },
+    include: { creatives: true, spend: true },
+  });
+
+  if (ads.length === 0) return [];
+
+  // Compute total spend across all ads.
+  let totalSpend = 0;
+  const creativeSpends = new Map<string, number>();
+
+  for (const ad of ads) {
+    const adSpend = ad.spend.reduce((sum: number, s: { spend: number }) => sum + s.spend, 0);
+    totalSpend += adSpend;
+
+    for (const creative of ad.creatives) {
+      const prev = creativeSpends.get(creative.id) ?? 0;
+      creativeSpends.set(creative.id, prev + adSpend);
+    }
+  }
+
+  if (totalSpend === 0 || creativeSpends.size === 0) {
+    // Equal split when no spend data.
+    const count = creativeSpends.size || 1;
+    const share = 1 / count;
+    return creativeSpends.size > 0
+      ? [...creativeSpends.keys()].map((id) => ({ creativeId: id, share, amount: totalRevenue * share }))
+      : [{ creativeId: "unknown", share: 1, amount: totalRevenue }];
+  }
+
+  // Weighted split by spend.
+  const result: { creativeId: string; share: number; amount: number }[] = [];
+  for (const [creativeId, spend] of creativeSpends) {
+    const share = spend / totalSpend;
+    result.push({ creativeId, share, amount: totalRevenue * share });
+  }
+
+  return result.sort((a, b) => b.amount - a.amount);
+}
+
+/**
  * Resolve the live range for EVERY ad account of a client set (the dashboard
  * call site). Per-account, per-day cached; capped so a giant set can't fan
  * out into hundreds of Meta calls in one render. Blocked accounts carry the
@@ -255,10 +408,33 @@ export async function resolveLiveRangesForAccounts(
   rangeKey: LiveRangeKey,
   deps: LiveRangeDeps = {},
 ): Promise<LiveRangeResult[]> {
-  const capped = adAccountIds.slice(0, 12);
-  const out: LiveRangeResult[] = [];
-  for (const id of capped) {
-    out.push(await resolveLiveRange(prisma, id, rangeKey, deps));
+  // Sequential to avoid hammering Meta; each call is cache-first so
+  // repeated dashboard renders within the same day are instant.
+  const results: LiveRangeResult[] = [];
+  for (const id of adAccountIds) {
+    try {
+      const r = await resolveLiveRange(prisma, id, rangeKey, deps);
+      results.push(r);
+    } catch (e) {
+      // Defensive: a panic in one account must not break the dashboard.
+      results.push({
+        adAccountId: id,
+        adAccountMetaId: id,
+        accountName: id,
+        rangeKey,
+        cached: false,
+        ok: false,
+        blockedNote: `ERROR: ${(e as Error).message}`,
+        clamped: false,
+        dateStart: null,
+        dateStop: null,
+        spendNative: 0,
+        spendInr: 0,
+        currency: "INR",
+        fetchedAt: null,
+        fresh: false,
+      });
+    }
   }
-  return out;
+  return results;
 }

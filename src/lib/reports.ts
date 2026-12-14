@@ -156,7 +156,7 @@ export async function funnelReport(
 
 // ---------------------------------------------------------------------------
 // 2) AD PERFORMANCE table (spec 7): campaign/adset/ad rows w/ spend, leads,
-//    sales, revenue, ROAS, profit, thumbnail. Drill-down + thumbnail.
+//    sales, revenue, ROAS, profit, thumbnail, attribution label, and links.
 // ---------------------------------------------------------------------------
 export interface AdPerfRow {
   adId: string;
@@ -170,6 +170,12 @@ export interface AdPerfRow {
   revenueInr: number; // credited revenue
   profitInr: number;
   roas: number;
+  /** 'adset' when attributed via ad-set matching (v23 fix); 'organic/unknown' when no ad attribution. */
+  attributionLabel: string;
+  /** Open this ad in Meta Ads Manager (URL). */
+  metaUrl?: string;
+  /** The ad's landing/destination URL (v25). */
+  landingPageUrl?: string | null;
 }
 
 export async function adPerformance(
@@ -184,7 +190,7 @@ export async function adPerformance(
 ): Promise<AdPerfRow[]> {
   const spendRows = await prisma.spend.findMany({
     where: { clientId, day: { gte: dayStr(Date.now() - rangeMs) }, ...(adAccountId ? { adAccountId } : {}) },
-    include: { ad: { include: { adSet: { include: { campaign: true } }, creatives: true } } },
+    include: { ad: { include: { adAccount: true, adSet: { include: { campaign: true } }, creatives: true } } },
   });
 
   const { sales } = await salesForClient(prisma, clientId, rangeMs);
@@ -217,6 +223,25 @@ export async function adPerformance(
       const salesCount = c?.sales ?? 0;
       const leads = c?.sales ?? 0; // conservative: credited sales double as leads
       const profit = revenue - spendInr - (salesCount ? salesCount * (offerPrice ? 0 : 0) : 0);
+      // Attribution label: direct ad credit vs ad-set level attribution vs organic.
+      let attributionLabel = "organic/unknown";
+      if (c && c.key !== "organic") {
+        const adMetaId = r.ad.metaId;
+        const adsetMetaId = r.ad.adSet?.metaId;
+        const campaignMetaId = r.ad.adSet?.campaign?.metaId;
+        if (c.key === adMetaId) attributionLabel = "ad";
+        else if (c.key === adsetMetaId) attributionLabel = "ad-set attributed";
+        else if (c.key === campaignMetaId) attributionLabel = "campaign attributed";
+        else attributionLabel = "ad-set attributed";
+      }
+      // Meta Ads Manager URL: open ad in Meta (requires ad_account_id + ad id).
+      const adAccountMetaId = r.ad.adAccount?.metaId;
+      const metaUrl = adAccountMetaId && r.ad.metaId
+        ? `https://ads.facebook.com/adsmanager/edit?ad_set_id=${encodeURIComponent(r.ad.adSet?.metaId ?? "")}&campaign_id=${encodeURIComponent(r.ad.adSet?.campaign?.metaId ?? "")}&ad_id=${encodeURIComponent(r.ad.metaId)}`
+        : undefined;
+      // Landing page from the Ad's destination_url (v25).
+      const landingPageUrl = r.ad.adDestinationUrl ?? null;
+
       return {
         adId: key,
         adName: r.ad.name ?? r.ad.metaId,
@@ -227,6 +252,9 @@ export async function adPerformance(
         leads, sales: salesCount, revenueInr: round(revenue),
         profitInr: round(profit),
         roas: spendInr ? revenue / spendInr : revenue ? Infinity : 0,
+        attributionLabel,
+        metaUrl,
+        landingPageUrl,
       };
     })
     .sort((a, b) => b.spendInr - a.spendInr);
@@ -375,7 +403,11 @@ export interface WastedRow {
   thumbnail: string | null;
   spendInr: number;
   sales: number;
+  attributionLabel: string;
+  metaUrl?: string;
+  landingPageUrl?: string | null;
 }
+
 export async function wastedSpend(
   prisma: PrismaClient,
   clientId: string,
@@ -387,7 +419,10 @@ export async function wastedSpend(
   return perf
     .filter((r) => r.spendInr >= minSpendInr && r.sales === 0)
     .sort((a, b) => b.spendInr - a.spendInr)
-    .map((r) => ({ adId: r.adId, adName: r.adName, thumbnail: r.thumbnail, spendInr: r.spendInr, sales: r.sales }));
+    .map((r) => ({
+      adId: r.adId, adName: r.adName, thumbnail: r.thumbnail, spendInr: r.spendInr, sales: r.sales,
+      attributionLabel: r.attributionLabel, metaUrl: r.metaUrl, landingPageUrl: r.landingPageUrl,
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -442,7 +477,7 @@ export async function metaVsTrack(
 ): Promise<MetaVsTrackRow[]> {
   const spend = await prisma.spend.findMany({
     where: { clientId, day: { gte: dayStr(Date.now() - rangeMs) }, ...(adAccountId ? { adAccountId } : {}) },
-    include: { ad: true },
+    include: { ad: { include: { adAccount: true, adSet: { include: { campaign: true } }, creatives: true } } },
   });
   const { sales } = await salesForClient(prisma, clientId, rangeMs);
   const buckets = aggregateAttribution(

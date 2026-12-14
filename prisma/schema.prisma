@@ -50,6 +50,21 @@ model Workspace {
 
   clients  Client[]
   users    User[]
+  settings WorkspaceSetting[] @relation("WorkspaceSettings")
+}
+
+// ---------------------------------------------------------------------------
+// Key-value workspace settings (used by data-mode.ts + other modules).
+// One row per key; upsert-friendly.
+model WorkspaceSetting {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation("WorkspaceSettings", fields: [workspaceId], references: [id])
+  key         String   @unique
+  value       String
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([workspaceId])
 }
 
 model Client {
@@ -88,6 +103,10 @@ model Client {
   events       Event[]
   payments     Payment[]
 
+  // D-xx: demo mode flag. When true, this client's data is fixture/demo data
+  // and should be excluded from live-mode views.
+  demo Boolean @default(false)
+
   // D-13: multiple webhook connections + API keys (see the models below).
   apiKeys       ApiKey[]
   webhookEndpoints WebhookEndpoint[]
@@ -95,6 +114,8 @@ model Client {
   // D-17 / Device Track: the client's tracking projects (a landing page being
   // tracked; nullable on TrackingProject — an unassigned project is valid).
   trackingProjects TrackingProject[]
+  deviceProjects DeviceProject[]
+  integrationStatuses IntegrationStatus[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -176,6 +197,13 @@ model Lead {
   // touchpoints are reached via `touchpoints` (Lead.touchpoints).
   firstTouchId String?
   lastTouchId  String?
+
+  // v23: denormalized first ad-driven touchpoint UTM (ad-set attribution)
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  utmContent  String?
+  adId        String?
 
   // Lifecycle
   isDuplicateCandidate Boolean @default(false)
@@ -273,6 +301,9 @@ model Event {
   rawPayload    String  // JSON — always kept for re-processing (spec 4)
 
   sentToMeta Boolean @default(false)
+  metaEventId String?    // Meta CAPI event ID
+  metaMatchQuality Int?  // CAPI match quality score
+  test Boolean @default(false) // sample/test flag for leads
 
   timestamp  DateTime @default(now())
 
@@ -378,6 +409,7 @@ model Ad {
   clientId String
   name     String
   status   String @default("ACTIVE")
+  adDestinationUrl String? // v25: ad's landing/destination URL
 
   creatives Creative[]
   touchpoints Touchpoint[]
@@ -387,12 +419,18 @@ model Ad {
 }
 
 model Creative {
-  id           String @id @default(cuid())
-  adMetaId     String
-  ad           Ad @relation(fields: [adMetaId], references: [metaId])
-  type         String // IMAGE | VIDEO | CAROUSEL
-  thumbnailUrl String? // used in reports (spec: thumbnail on every row)
-  url          String?
+  id            String   @id @default(cuid())
+  adMetaId      String
+  ad            Ad       @relation(fields: [adMetaId], references: [metaId])
+  type          String   // IMAGE | VIDEO | CAROUSEL
+  thumbnailUrl  String?
+  url           String?
+  videoUrl      String? // playable URL when obtainable (rare — token-limited)
+  videoId       String? // Meta video id (object_story_spec.video_data.video_id) — used for embed
+  headline      String?
+  primaryText   String?
+  ctaType       String?
+  lastPulledAt  DateTime?
 }
 
 // ---------------------------------------------------------------------------
@@ -547,12 +585,14 @@ model User {
   workspaceId String
   workspace   Workspace @relation(fields: [workspaceId], references: [id])
   email       String @unique
+  username    String? @unique
   name        String
   role        String @default("viewer")
+  status      String @default("active")
   clientAccess String // JSON array of client ids; empty = all in workspace
   phoneMask   Boolean @default(true) // if true, this role only sees last-4
   twoFactor   Boolean @default(false)
-  // D-26: bcrypt password hash; null = password-less user (DEMO_USER / dev persona).
+  totpSecret  String?
   passwordHash String?
 
   leads     Lead[]
@@ -568,6 +608,9 @@ model User {
   // D-17: tracker projects this user created (the tracker admin is workspace-scoped).
   trackingProjectsCreated TrackingProject[]
 
+  // Auth session tokens
+  sessionTokens SessionToken[] @relation("UserSessionTokens")
+
   createdAt DateTime @default(now())
 }
 
@@ -577,8 +620,8 @@ model User {
 // ---------------------------------------------------------------------------
 model WebhookLog {
   id        String @id @default(cuid())
-  clientId  String
-  client    Client @relation(fields: [clientId], references: [id])
+  clientId  String?
+  client    Client? @relation(fields: [clientId], references: [id])
   platform  String // meta | razorpay | … (sourcePlatform union)
   secret    String? // which secret verified this (or "none")
   status    String @default("received")
@@ -588,6 +631,8 @@ model WebhookLog {
   retryCount Int @default(0)
   receivedAt DateTime @default(now())
   processedAt DateTime?
+  // Categorizes the primary event family in this webhook: lead | payment | cancellation | unknown
+  eventFamily String?
 
   events Event[]
 
@@ -595,6 +640,7 @@ model WebhookLog {
   @@index([platform])
   @@index([status])
   @@index([receivedAt])
+  @@index([eventFamily])
 }
 
 // ---------------------------------------------------------------------------
@@ -763,18 +809,20 @@ model ApiKey {
 // the provider dashboard (…&conn=<this id>); the route verifies the HMAC
 // against THIS row's secret, not the legacy Client.webhookSecret.
 //
-// endpointSecret storage (D-13 design decision): REVERSIBLE in this dev
-// build — the generated secret is stored plainly (same stance as the legacy
-// Client.webhookSecret column, which the G4/D-06 path already verifies
-// against). It MUST stay retrievable: the HMAC gateways (Razorpay
-// `x-razorpay-signature = HMAC-SHA256(secret, rawBody)`, Cashfree
-// `cf-signature = HMAC-SHA256(secret, ts:body)`) recompute an HMAC with the
-// secret as the KEY — a SHA-256 hash of the secret cannot reproduce that
-// HMAC, so hash-only storage would break every HMAC gateway connection
-// (the exact "two Razorpay test+prod" case this ticket exists for).
-// "Shown exactly once" is enforced at the API/UI layer: only the create
-// response returns the plain value; the admin list/GET/log endpoints never
-// do. At G10 (Postgres) this column becomes KMS/Supabase-encrypted.
+// tokenHash (D-13): a SHA-256 hash of the plaintext `token` returned at
+// creation. The plain token is the API lookup key for the "resolve by
+// token" path (the /api/webhooks/[platform]?client=&conn=&token= route
+// reads this hash, never the plain value). Stored as a unique index so a
+// leaked token cannot be guessed (no enumeration by brute force).
+//
+// events / eventsTotal / lastEventAt (D-19): lightweight per-endpoint event
+// counters. The inbound handler increments these atomically — no join on
+// WebhookConnectionLog needed for the "how many events?" dashboard question.
+//
+// fieldMap (D-19): JSON string of provider field→internal-field mappings for
+// this connection. Lets the PO remap a provider's custom field names (e.g.
+// FlexiFunnels "first_name" → "name") per connection without touching the
+// adapter code.
 model WebhookEndpoint {
   id             String @id @default(cuid())
   clientId       String
@@ -788,6 +836,18 @@ model WebhookEndpoint {
   created        User @relation(fields: [createdBy], references: [id])
   createdAt      DateTime @default(now())
   lastReceivedAt DateTime?
+
+  // tokenHash: SHA-256 of the plaintext token returned at creation. Unique
+  // so the resolve-by-token lookup is O(1) and cannot be enumerated.
+  tokenHash      String? @unique
+  // events: JSON array of event type strings recorded against this endpoint.
+  events         String?
+  // eventsTotal: denormalised count (incremented at ingest time).
+  eventsTotal    Int @default(0)
+  // lastEventAt: when the most recent event was received (updated at ingest).
+  lastEventAt    DateTime?
+  // fieldMap: JSON string of provider-field → internal-field mappings.
+  fieldMap       String?
 
   connLogs WebhookConnectionLog[]
 
@@ -944,4 +1004,81 @@ model VisitorSession {
   events VisitorEvent[]
 
   @@index([projectId, visitorId])
+}
+
+// ---------------------------------------------------------------------------
+// Auth: OTP, session tokens, integration status
+// ---------------------------------------------------------------------------
+
+// D-34: one-time password for signup / forgot-password flows.
+model AuthOtp {
+  id        String   @id @default(cuid())
+  email     String
+  codeHash  String   // SHA-256 of the OTP code (NEVER store plaintext)
+  purpose   String   // forgot_password | signup
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([email])
+}
+
+// D-34: per-user session tokens (JWT refresh tokens stored as hashes).
+model SessionToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User @relation("UserSessionTokens", fields: [userId], references: [id])
+  tokenHash String
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipHash    String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// D-32: per-client integration status (webhook connections, platform health).
+model IntegrationStatus {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client @relation(fields: [clientId], references: [id])
+  platform    String   // meta | razorpay | cashfree | flexifunnels | …
+  status      String   @default("pending") // active | error | disabled
+  lastError   String?
+  lastChecked DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([clientId, platform])
+  @@index([clientId])
+}
+
+// D-34: device tracking project (v15.5 lightweight variant).
+// A project = one published landing page + its allowed origin.
+model DeviceProject {
+  id          String   @id @default(cuid())
+  clientId    String
+  client      Client @relation(fields: [clientId], references: [id])
+  projectKey  String   @unique // 32-hex random: /tracker/<key>.js auth
+  allowedOrigin String // the published page's scheme+host+port
+  visits      DeviceVisit[] @relation("DeviceProjectVisit")
+  createdAt   DateTime @default(now())
+}
+
+// D-34: one page-view record for a device tracking project.
+model DeviceVisit {
+  id           String   @id @default(cuid())
+  projectId    String
+  project      DeviceProject @relation("DeviceProjectVisit", fields: [projectId], references: [id])
+  visitorId    String
+  sessionToken String?
+  url          String
+  referrer     String?
+  userAgent    String?
+  ipHash       String?
+  createdAt    DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@index([visitorId])
 }

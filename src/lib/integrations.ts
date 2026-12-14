@@ -27,17 +27,50 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { PrismaClient } from "./prisma";
 import { SourcePlatform } from "./types";
-import { urlHost, rehostInboundUrl } from "./webhookUrl";
+import { urlHost, rehostInboundUrl, maskUrl } from "./webhookUrl";
 // D-18: which platforms CANNOT send a secret header (so their connections are
 // created UNSIGNED — endpointSecret = ""). One-directional import (adapters/
 // index does not import integrations) — no cycle.
 import { isUnsignedOnly } from "./adapters";
+import { processInbound, IngestContext } from "./ingest";
 
 // D-15: the two PURE host helpers live in ./webhookUrl (no node:crypto, no
 // Prisma) so the CLIENT integrations panel can import them without dragging
 // node: into the browser bundle. They are re-exported here so the server
 // routes + tests keep their existing "@/lib/integrations" import.
 export { urlHost, rehostInboundUrl };
+
+// ---------------------------------------------------------------------------
+// TYPES (exported for webhookUrl.ts + route tests)
+// ---------------------------------------------------------------------------
+
+export interface Endpoint {
+  id: string;
+  clientId: string;
+  platform: string;
+  label: string;
+  inboundUrl: string;
+  active: boolean;
+  createdAt: Date;
+  lastReceivedAt: Date | null;
+  eventsTotal: number;
+  lastEventAt: Date | null;
+  tokenHash?: string | null;
+}
+
+export interface CreatedEndpoint {
+  id: string;
+  url: string;
+  secret: string;
+}
+
+export interface CreatedKey {
+  id: string;
+  key: string;
+  label: string;
+  clientId: string | null;
+  purpose: string;
+}
 
 // ---------------------------------------------------------------------------
 // Hashing + generation (pure — unit-testable without a DB).
@@ -131,8 +164,19 @@ export async function revokeApiKey(prisma: PrismaClient, id: string): Promise<{ 
   return { revoked: true };
 }
 
+/**
+ * Hard-delete an API key row (the hash is gone too). Use for cleanup after
+ * revocation or when the PO asks to remove a key entirely.
+ */
+export async function deleteApiKey(prisma: PrismaClient, id: string): Promise<{ deleted: boolean }> {
+  const k = await prisma.apiKey.findUnique({ where: { id }, select: { id: true } });
+  if (!k) return { deleted: false };
+  await prisma.apiKey.delete({ where: { id } });
+  return { deleted: true };
+}
+
 // ---------------------------------------------------------------------------
-// Webhook-connection lifecycle (DB).
+// Webhook endpoint lifecycle (create/list/resolve/status/delete).
 // ---------------------------------------------------------------------------
 
 export interface CreateEndpointArgs {
@@ -140,10 +184,6 @@ export interface CreateEndpointArgs {
   platform: SourcePlatform;
   label: string;
   createdBy: string;
-  /**
-   * Explicit base injection (tests / callers). When omitted, D-13a's
-   * PUBLIC_BASE_URL precedence applies (resolveWebhookBase).
-   */
   baseUrl?: string;
 }
 
@@ -221,6 +261,10 @@ export async function createWebhookEndpoint(prisma: PrismaClient, args: CreateEn
   }
   const unsigned = isUnsignedOnly(args.platform);
   const secret = unsigned ? "" : generateWebhookSecret();
+  // Generate a plaintext token (SHA-256 hashed for storage) for the
+  // resolve-by-token path.
+  const tokenPlain = "xacq_wt_" + randomBytes(32).toString("base64url");
+  const tokenHash = sha256Hex(tokenPlain);
   const { base } = resolveWebhookBase(args.baseUrl);
   const row = await prisma.webhookEndpoint.create({
     data: {
@@ -228,6 +272,7 @@ export async function createWebhookEndpoint(prisma: PrismaClient, args: CreateEn
       platform: args.platform,
       label: args.label,
       endpointSecret: secret, // unsigned (D-18) = ""; else reversible (KMS at G10); shown once
+      tokenHash,
       // inboundUrl is completed after the id is known (the URL carries &conn=<id>).
       inboundUrl: `${base}/api/webhooks/${args.platform}?client=${args.clientId}&conn=`,
       createdBy: args.createdBy, // required FK -> User (who minted the connection)
@@ -354,6 +399,123 @@ export async function deleteWebhookEndpoint(prisma: PrismaClient, id: string): P
   // have no endpoint relation and stay (client-scoped raw-received audit).
   await prisma.webhookEndpoint.delete({ where: { id } });
   return { deleted: true };
+}
+
+// ---------------------------------------------------------------------------
+// Webhook endpoint lifecycle (create/list/resolve/status/delete).
+// ---------------------------------------------------------------------------
+
+/**
+ * Create a webhook endpoint (a webhook CONNECTION) for a client×platform.
+ * Generates a plaintext token (SHA-256 hashed before storage) for the
+ * resolve-by-token path, and a plaintext secret for HMAC-capable platforms.
+ * Returns the id, the full inboundUrl, and the plaintext secret (shown once).
+ */
+export async function createEndpoint(
+  prisma: PrismaClient,
+  clientId: string,
+  platform: string,
+  label: string,
+  createdBy: string,
+): Promise<CreatedEndpoint> {
+  if (!isPlatform(platform)) {
+    throw new Error(`unknown platform '${String(platform)}'`);
+  }
+  const unsigned = isUnsignedOnly(platform);
+  const secret = unsigned ? "" : generateWebhookSecret();
+  const tokenPlain = generateApiKey().plain; // same shape: xacq_ prefix + 32 random bytes
+  const tokenHash = sha256Hex(tokenPlain);
+  const { base } = resolveWebhookBase(undefined);
+
+  const row = await prisma.webhookEndpoint.create({
+    data: {
+      clientId,
+      platform,
+      label,
+      endpointSecret: secret,
+      tokenHash,
+      inboundUrl: `${base}/api/webhooks/${platform}?client=${clientId}&conn=`,
+      createdBy,
+    },
+  });
+
+  const inboundUrl = `${base}/api/webhooks/${platform}?client=${clientId}&conn=${row.id}`;
+  await prisma.webhookEndpoint.update({ where: { id: row.id }, data: { inboundUrl } });
+
+  return { id: row.id, url: inboundUrl, secret };
+}
+
+/**
+ * List all webhook endpoints for a client. The inboundUrl is masked (conn/
+ * token/secret params are partially redacted) for safety.
+ */
+export async function listEndpoints(
+  prisma: PrismaClient,
+  clientId: string,
+): Promise<Endpoint[]> {
+  const rows = await prisma.webhookEndpoint.findMany({
+    where: { clientId },
+    select: {
+      id: true,
+      clientId: true,
+      platform: true,
+      label: true,
+      inboundUrl: true,
+      active: true,
+      createdAt: true,
+      lastReceivedAt: true,
+      eventsTotal: true,
+      lastEventAt: true,
+    },
+    orderBy: { createdAt: "asc" },
+  });
+
+  return rows.map((r) => ({
+    ...r,
+    inboundUrl: maskUrl(r.inboundUrl),
+  }));
+}
+
+/**
+ * Resolve a webhook endpoint by its plaintext token. Only the SHA-256 hash
+ * is stored, so we hash the incoming token and look it up. Returns the
+ * endpoint row (including the full unmasked inboundUrl) or null.
+ */
+export async function resolveByToken(
+  prisma: PrismaClient,
+  token: string,
+): Promise<(Omit<Endpoint, "inboundUrl"> & { inboundUrl: string }) | null> {
+  const hash = sha256Hex(token);
+  const row = await prisma.webhookEndpoint.findFirst({
+    where: { tokenHash: hash },
+    select: {
+      id: true,
+      clientId: true,
+      platform: true,
+      label: true,
+      inboundUrl: true,
+      active: true,
+      createdAt: true,
+      lastReceivedAt: true,
+      eventsTotal: true,
+      lastEventAt: true,
+    },
+  });
+  return row ?? null;
+}
+
+/**
+ * Set the active status of a webhook endpoint (soft-enable / soft-disable).
+ */
+export async function setStatus(
+  prisma: PrismaClient,
+  endpointId: string,
+  status: boolean,
+): Promise<void> {
+  await prisma.webhookEndpoint.update({
+    where: { id: endpointId },
+    data: { active: status },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -554,4 +716,319 @@ export async function recordConnectionLog(
       payloadHash: args.payloadHash,
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline diagnostics — why is this connection empty?
+// ---------------------------------------------------------------------------
+
+/**
+ * Quick diagnostic for a single webhook connection. Returns the most relevant
+ * status plus counters so the UI can say "no events since X", "events but no
+ * lead yet", etc.
+ */
+export async function pipelineStatus(
+  prisma: PrismaClient,
+  connectionId: string
+): Promise<{
+  status: "healthy" | "no_events" | "no_lead" | "localhost_url" | "error";
+  lastEventAt: Date | null;
+  eventCount: number;
+  leadCount: number;
+  issues: string[];
+}> {
+  const ep = await prisma.webhookEndpoint.findUnique({
+    where: { id: connectionId },
+    select: {
+      id: true,
+      clientId: true,
+      inboundUrl: true,
+      active: true,
+      lastReceivedAt: true,
+      platform: true,
+    },
+  });
+  if (!ep) {
+    return { status: "error", lastEventAt: null, eventCount: 0, leadCount: 0, issues: ["Unknown connection"] };
+  }
+
+  const issues: string[] = [];
+
+  // 1) Check the inbound URL for loopback host (D-13a trap).
+  if (isLoopbackBase(ep.inboundUrl)) {
+    issues.push("inboundUrl uses a loopback host — external providers cannot reach it (set PUBLIC_BASE_URL)");
+  }
+
+  // 2) Count total events produced from this connection's WebhookLog rows.
+  //    We match by the webhookLogId provenance link (Event.webhookLogId).
+  const logRows = await prisma.webhookLog.findMany({
+    where: { clientId: ep.clientId, platform: ep.platform },
+    select: { id: true, status: true, receivedAt: true, error: true },
+    orderBy: { receivedAt: "asc" },
+  });
+
+  // Filter to only events linked to THIS connection. We match by the
+  // rawPayload containing the conn query param as a proxy, or by matching
+  // events that share the same clientId + platform + arrived in the same window.
+  // The reliable approach: match Event.webhookLogId to log rows AND narrow
+  // by clientId + platform — but we need to identify which log rows came from
+  // THIS connection. Since the inbound URL carries &conn=<id>, a raw-payload
+  // substring match is the most direct way without adding a new column.
+  const connIds = new Set<string>();
+  const connectionLogs = await prisma.webhookConnectionLog.findMany({
+    where: { endpointId: ep.id },
+    select: { receivedAt: true, status: true, error: true },
+    orderBy: { receivedAt: "asc" },
+  });
+
+  const logIdsForConn = new Set<string>();
+  for (const log of logRows) {
+    // A log row belongs to this connection if the raw payload contains &conn=<id>
+    // (the inbound URL carried it) or if it's the closest log to a connection-log
+    // timestamp within a small window.
+    if (log.rawPayload.includes(`conn=${connectionId}`)) {
+      logIdsForConn.add(log.id);
+    }
+  }
+  // If no direct payload match, fall back to the connection log's receivedAt
+  // proximity: pair each connection log to the nearest WebhookLog row by time.
+  if (logIdsForConn.size === 0 && connectionLogs.length > 0) {
+    for (const cl of connectionLogs) {
+      const closest = logRows.find(
+        (l) => Math.abs(new Date(l.receivedAt).getTime() - new Date(cl.receivedAt).getTime()) < 5000
+      );
+      if (closest) logIdsForConn.add(closest.id);
+    }
+  }
+
+  const eventCount = logIdsForConn.size > 0
+    ? await prisma.event.count({ where: { webhookLogId: { in: [...logIdsForConn] } } })
+    : 0;
+
+  const leadCount = logIdsForConn.size > 0
+    ? await prisma.event.findMany({
+        where: { webhookLogId: { in: [...logIdsForConn] }, type: "meta_form_lead" },
+        select: { leadId: true },
+      }).then((rows) => new Set(rows.map((r) => r.leadId)).size)
+    : 0;
+
+  const lastConnLog = connectionLogs[connectionLogs.length - 1];
+  const lastEventAt = lastConnLog ? new Date(lastConnLog.receivedAt) : (ep.lastReceivedAt ? new Date(ep.lastReceivedAt) : null);
+
+  // 3) Derive the status.
+  if (!ep.active) {
+    return {
+      status: "error",
+      lastEventAt,
+      eventCount,
+      leadCount,
+      issues: [...issues, "Connection is inactive (revoked)"],
+    };
+  }
+
+  if (eventCount === 0) {
+    // No events at all.
+    if (isLoopbackBase(ep.inboundUrl)) {
+      return { status: "localhost_url", lastEventAt: null, eventCount: 0, leadCount: 0, issues };
+    }
+    // Check how long the connection has existed.
+    const ageMs = Date.now() - new Date(ep.createdAt).getTime();
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      issues.push("No events received in over 24 hours");
+    }
+    return { status: "no_events", lastEventAt: null, eventCount: 0, leadCount: 0, issues };
+  }
+
+  if (leadCount === 0) {
+    issues.push("Events received but no leads created yet");
+    return { status: "no_lead", lastEventAt, eventCount, leadCount, issues };
+  }
+
+  // Check for recent failures.
+  const recentFailures = connectionLogs.filter(
+    (cl) => new Date(cl.receivedAt).getTime() > Date.now() - 24 * 60 * 60 * 1000 && cl.status === "failed"
+  );
+  if (recentFailures.length > 0) {
+    issues.push(`${recentFailures.length} failed event(s) in the last 24h`);
+  }
+
+  return { status: "healthy", lastEventAt, eventCount, leadCount, issues };
+}
+
+// ---------------------------------------------------------------------------
+// Inbound feed — list webhook logs with filters
+// ---------------------------------------------------------------------------
+
+export interface ListInboundFilters {
+  clientId?: string;
+  platform?: string;
+  status?: string;
+  search?: string;
+  dateFrom?: string; // ISO date "YYYY-MM-DD"
+  dateTo?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface ListInboundResult {
+  rows: any[];
+  total: number;
+  page: number;
+  pages: number;
+}
+
+/**
+ * Full inbound feed: returns WebhookLog rows filtered by the given criteria,
+ * with the client name joined in. Used by the admin inbound-feed panel.
+ */
+export async function listInbound(
+  prisma: PrismaClient,
+  filters: ListInboundFilters = {}
+): Promise<ListInboundResult> {
+  const page = Math.max(1, filters.page ?? 1);
+  const limit = Math.min(100, Math.max(1, filters.limit ?? 25));
+  const skip = (page - 1) * limit;
+
+  const where: Record<string, unknown> = {};
+
+  if (filters.clientId) {
+    where.clientId = filters.clientId;
+  }
+  if (filters.platform && isPlatform(filters.platform)) {
+    where.platform = filters.platform;
+  }
+  if (filters.status) {
+    where.status = filters.status;
+  }
+  // Date range filter on receivedAt.
+  const dateFrom = filters.dateFrom ? new Date(filters.dateFrom + "T00:00:00Z") : null;
+  const dateTo = filters.dateTo ? new Date(filters.dateTo + "T23:59:59Z") : null;
+  if (dateFrom || dateTo) {
+    where.receivedAt = {};
+    if (dateFrom) (where.receivedAt as Record<string, Date>).gte = dateFrom;
+    if (dateTo) (where.receivedAt as Record<string, Date>).lte = dateTo;
+  }
+
+  const [rows, total] = await Promise.all([
+    prisma.webhookLog.findMany({
+      where,
+      orderBy: { receivedAt: "desc" },
+      skip,
+      take: limit,
+      select: {
+        id: true,
+        clientId: true,
+        platform: true,
+        status: true,
+        eventId: true,
+        error: true,
+        retryCount: true,
+        receivedAt: true,
+        processedAt: true,
+        eventFamily: true,
+        client: {
+          select: { id: true, name: true },
+        },
+      },
+    }),
+    prisma.webhookLog.count({ where }),
+  ]);
+
+  const pages = Math.max(1, Math.ceil(total / limit));
+
+  // If a text search is provided, filter in-memory against client name + raw
+  // payload snippet + error.
+  let filtered = rows;
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    filtered = rows.filter((r) => {
+      const clientName = (r as any).client?.name?.toLowerCase() ?? "";
+      const payloadSnippet = (r.rawPayload ?? "").toLowerCase().slice(0, 300);
+      const error = (r.error ?? "").toLowerCase();
+      const eid = (r.eventId ?? "").toLowerCase();
+      return clientName.includes(q) || payloadSnippet.includes(q) || error.includes(q) || eid.includes(q);
+    });
+  }
+
+  return {
+    rows: filtered.map((r) => ({
+      id: r.id,
+      clientId: r.clientId,
+      clientName: (r as any).client?.name ?? null,
+      platform: r.platform,
+      status: r.status,
+      eventId: r.eventId,
+      error: r.error,
+      retryCount: r.retryCount,
+      receivedAt: r.receivedAt,
+      processedAt: r.processedAt,
+      eventFamily: r.eventFamily,
+    })),
+    total: filters.search ? filtered.length : total,
+    page,
+    pages: filters.search ? Math.max(1, Math.ceil(filtered.length / limit)) : pages,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reprocess a failed webhook event
+// ---------------------------------------------------------------------------
+
+/**
+ * Re-run a failed webhook row: re-reads the raw payload, runs the full ingest
+ * pipeline again, and updates the WebhookLog status. Returns success/failure.
+ */
+export async function reprocess(
+  prisma: PrismaClient,
+  connectionId: string,
+  eventId: string
+): Promise<{ success: boolean; error?: string }> {
+  // 1) Validate the connection exists and is active.
+  const ep = await prisma.webhookEndpoint.findUnique({
+    where: { id: connectionId },
+    select: { id: true, clientId: true, platform: true, active: true, endpointSecret: true },
+  });
+  if (!ep) return { success: false, error: "Unknown connection" };
+  if (!ep.active) return { success: false, error: "Connection is inactive" };
+
+  // 2) Find the WebhookLog row.
+  const log = await prisma.webhookLog.findUnique({ where: { id: eventId } });
+  if (!log) return { success: false, error: "Webhook log not found" };
+  if (log.clientId !== ep.clientId) return { success: false, error: "Event does not belong to this connection's client" };
+
+  // 3) Re-run ingest with the stored raw payload + the connection's secret.
+  try {
+    const rawBody = log.rawPayload;
+    const headers: Record<string, string> = { "x-webhook-secret": ep.endpointSecret };
+    const res = await processInbound({
+      prisma,
+      clientId: log.clientId,
+      platform: log.platform as SourcePlatform,
+      clientSecret: ep.endpointSecret || null,
+      rawBody,
+      headers,
+    });
+
+    // 4) Update the log row with the new status.
+    await prisma.webhookLog.update({
+      where: { id: eventId },
+      data: {
+        status: res.status === "received" ? "processed" : res.status,
+        processedAt: new Date(),
+        retryCount: { increment: 1 },
+        error: res.error ?? null,
+      },
+    });
+
+    // 5) Record a connection-log entry for the retry.
+    await recordConnectionLog(prisma, connectionId, {
+      status: mapConnStatus(res.status),
+      error: res.error ?? null,
+      payloadHash: sha256Hex(rawBody),
+    });
+
+    return { success: res.status !== "failed" };
+  } catch (e: any) {
+    return { success: false, error: e?.message ?? String(e) };
+  }
 }

@@ -14,7 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { gate, resolveClientSet } from "@/lib/api-utils";
-import { createWebhookEndpoint, isPlatform, currentWebhookHost, urlHost } from "@/lib/integrations";
+import { createWebhookEndpoint, isPlatform, currentWebhookHost, urlHost, maskUrl } from "@/lib/integrations";
 import { auditAction } from "@/lib/security";
 // D-18: which platforms run unsigned (can't send a secret header) — drives
 // the per-row "clear secret" affordance + the "plain webhook (no secret)" note.
@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
       ...(platformParam && isPlatform(platformParam) ? { platform: platformParam } : {}),
     },
     // endpointSecret deliberately NOT selected — the list never exposes it.
-    select: { id: true, clientId: true, platform: true, label: true, inboundUrl: true, active: true, createdAt: true, lastReceivedAt: true },
+    select: { id: true, clientId: true, platform: true, label: true, inboundUrl: true, active: true, createdAt: true, lastReceivedAt: true, eventsTotal: true, lastEventAt: true },
     orderBy: { createdAt: "asc" },
   });
 
@@ -70,6 +70,7 @@ export async function GET(req: NextRequest) {
     const stale = Boolean(currentHost && storedHost && storedHost !== currentHost && r.active);
     return {
       ...r,
+      inboundUrl: maskUrl(r.inboundUrl),
       stale,
       storedHost,
       staleHost: stale ? storedHost : undefined,

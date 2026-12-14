@@ -14,16 +14,16 @@ import {
   flexifunnelsAdapter,
 } from "./payments";
 import {
-  aeventAdapter,
-  zoomAdapter,
-  calendlyAdapter,
   pabblyAdapter,
-  whatsappAdapter,
-  sheetsAdapter,
   xtAdapter,
   manualAdapter,
 } from "./engagements";
 import { lovableAdapter } from "./lovable";
+import { aeventAdapter } from "./aevent";
+import { zoomAdapter } from "./zoom";
+import { calendlyAdapter } from "./calendly";
+import { whatsappAdapter } from "./whatsapp";
+import { sheetsAdapter } from "./sheets";
 
 export const ADAPTERS: Record<SourcePlatform, Adapter> = {
   meta: metaLeadFormAdapter,

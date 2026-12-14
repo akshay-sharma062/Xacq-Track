@@ -25,6 +25,7 @@ const NAV: Item[] = [
 
   // ── Meta Data (section header; /meta page exists for pull + CAPI) ───
   { section: "Meta Data", label: "", href: "#" } as unknown as Item,
+  { href: "/ad-creatives", label: "Ad Creatives", section: "Meta Data" },
 
   // ── Data ────────────────────────────────────────────────────────────
   { section: "Data", label: "", href: "#" } as unknown as Item,

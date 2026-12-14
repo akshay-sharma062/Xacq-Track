@@ -18,7 +18,7 @@ export function LoginForm() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ identifier: email, password }),
         credentials: "include",
       });
 
@@ -44,7 +44,8 @@ export function LoginForm() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "", password: "" }),
+        // Password-less seeded user (owner persona in dev.db)
+        body: JSON.stringify({ identifier: "arpit@foremostleads.in", password: "" }),
         credentials: "include",
       });
       if (!res.ok) {

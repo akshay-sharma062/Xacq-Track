@@ -340,6 +340,188 @@ export function trackerInstallSnippet(projectId: string, baseUrl: string): strin
   return `<script src="${baseUrl}/tracker.js"\n  data-project="${projectId}"\n  data-api="${baseUrl}"\n  defer></script>`;
 }
 
+// ---------------------------------------------------------------------------
+// DeviceProject / DeviceVisit helpers (D-34 lightweight variant).
+// ---------------------------------------------------------------------------
+
+/** A random 32-hex project key generator. */
+export function generateProjectKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export interface DeviceProjectInput {
+  clientId: string;
+  projectKey: string;
+  allowedOrigin: string;
+}
+
+export interface DeviceProjectRow {
+  id: string;
+  clientId: string;
+  projectKey: string;
+  allowedOrigin: string;
+  createdAt: Date;
+}
+
+export interface DeviceVisitInput {
+  projectId: string;
+  visitorId: string;
+  sessionToken?: string | null;
+  url: string;
+  referrer?: string | null;
+  userAgent?: string | null;
+}
+
+export interface DeviceVisitRow {
+  id: string;
+  projectId: string;
+  visitorId: string;
+  sessionToken: string | null;
+  url: string;
+  referrer: string | null;
+  userAgent: string | null;
+  ipHash: string | null;
+  createdAt: Date;
+}
+
+/** Create a DeviceProject. The caller generates/provides the projectKey. */
+export async function createDeviceProject(
+  prisma: PrismaClient,
+  input: DeviceProjectInput
+): Promise<DeviceProjectRow> {
+  const row = await prisma.deviceProject.create({
+    data: {
+      clientId: input.clientId,
+      projectKey: input.projectKey,
+      allowedOrigin: input.allowedOrigin,
+    },
+  });
+  return {
+    id: row.id,
+    clientId: row.clientId,
+    projectKey: row.projectKey,
+    allowedOrigin: row.allowedOrigin,
+    createdAt: row.createdAt,
+  };
+}
+
+/** Look up a DeviceProject by its public projectKey. */
+export async function findDeviceProject(
+  prisma: PrismaClient,
+  projectKey: string
+): Promise<DeviceProjectRow | null> {
+  const row = await prisma.deviceProject.findUnique({
+    where: { projectKey },
+  });
+  if (!row) return null;
+  return {
+    id: row.id,
+    clientId: row.clientId,
+    projectKey: row.projectKey,
+    allowedOrigin: row.allowedOrigin,
+    createdAt: row.createdAt,
+  };
+}
+
+/** List DeviceProjects for a client. */
+export async function listDeviceProjects(
+  prisma: PrismaClient,
+  clientId: string
+): Promise<DeviceProjectRow[]> {
+  const rows = await prisma.deviceProject.findMany({
+    where: { clientId },
+    orderBy: { createdAt: "desc" },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    clientId: r.clientId,
+    projectKey: r.projectKey,
+    allowedOrigin: r.allowedOrigin,
+    createdAt: r.createdAt,
+  }));
+}
+
+/** Create a DeviceVisit record. */
+export async function createDeviceVisit(
+  prisma: PrismaClient,
+  input: DeviceVisitInput,
+  ipHash?: string | null
+): Promise<DeviceVisitRow> {
+  const row = await prisma.deviceVisit.create({
+    data: {
+      projectId: input.projectId,
+      visitorId: input.visitorId,
+      sessionToken: input.sessionToken ?? null,
+      url: input.url,
+      referrer: input.referrer ?? null,
+      userAgent: input.userAgent ?? null,
+      ipHash: ipHash ?? null,
+    },
+  });
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    visitorId: row.visitorId,
+    sessionToken: row.sessionToken,
+    url: row.url,
+    referrer: row.referrer,
+    userAgent: row.userAgent,
+    ipHash: row.ipHash,
+    createdAt: row.createdAt,
+  };
+}
+
+/** Count visits for a project (last N days). */
+export async function countDeviceVisits(
+  prisma: PrismaClient,
+  projectId: string,
+  sinceDays: number = 30
+): Promise<number> {
+  const since = new Date(Date.now() - sinceDays * 86_400_000);
+  return prisma.deviceVisit.count({
+    where: { projectId, createdAt: { gte: since } },
+  });
+}
+
+/** Get recent visits for a project. */
+export async function recentDeviceVisits(
+  prisma: PrismaClient,
+  projectId: string,
+  limit: number = 50
+): Promise<DeviceVisitRow[]> {
+  const rows = await prisma.deviceVisit.findMany({
+    where: { projectId },
+    orderBy: { createdAt: "desc" },
+    take: limit,
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    projectId: r.projectId,
+    visitorId: r.visitorId,
+    sessionToken: r.sessionToken,
+    url: r.url,
+    referrer: r.referrer,
+    userAgent: r.userAgent,
+    ipHash: r.ipHash,
+    createdAt: r.createdAt,
+  }));
+}
+
+/** Delete a DeviceProject (cascades to DeviceVisit via onDelete: Cascade). */
+export async function deleteDeviceProject(
+  prisma: PrismaClient,
+  id: string
+): Promise<boolean> {
+  try {
+    await prisma.deviceProject.delete({ where: { id } });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Flip a project active/inactive (the "Disable / Enable" toggle; an
  *  inactive project's ingest returns 204 and writes nothing). */
 export async function setProjectStatus(
@@ -780,6 +962,47 @@ export async function trackerVisitorEvents(
     where: { projectId: { in: projectIds }, visitorId },
     orderBy: { timestamp: "asc" },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Tracker JS script generator (D-17). Returns the full client-side tracker
+// script as a string, with the project's public key + API base baked in.
+// ---------------------------------------------------------------------------
+
+export interface TrackerJsOptions {
+  /** The public project key (the <script data-project> value). */
+  projectKey: string;
+  /** Base URL for the ingest endpoint (the <script data-api> value). */
+  apiUrl?: string;
+  /** Extra fields merged into every payload. */
+  extra?: Record<string, unknown>;
+  /** Auto-detect thank-you pages by regex (default: /(thank|thanks|success|confirmed|confirmation)/i). */
+  thankYouPattern?: RegExp;
+  /** Enable custom event tracking API (default: true). */
+  customEvents?: boolean;
+}
+
+/**
+ * Build the complete tracker.js script as a string. The calling route serves
+ * it with `Content-Type: application/javascript`. The script:
+ *   - sets a first-party cookie (visitor id, 365-day expiry)
+ *   - collects pageview data (url, referrer, title, screen size, device/UA)
+ *   - POSTs JSON to {apiUrl}/api/tracker/ingest
+ *   - supports custom events via window.VisitorTracker
+ *   - is offline-safe (every POST is .catch(() => {}))
+ *   - is project-scoped (keys include projectKey so multiple snippets coexist)
+ */
+export function trackerJsContent(options: TrackerJsOptions): string {
+  const api = (options.apiUrl || "").replace(/\/+$/, "");
+  const thankYouPattern = options.thankYouPattern
+    ? options.thankYouPattern.source
+    : "(thank|thanks|success|confirmed|confirmation)";
+  const customEvents = options.customEvents !== false;
+
+  // We escape only the bare interpolation points; everything else is literal.
+  const escapedThankYou = thankYouPattern.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+  return `(function(){"use strict";if(typeof document==="undefined"||typeof window==="undefined")return;var el=document.currentScript||null;var cfg={projectId:"${options.projectKey}",api:"${api}",eventType:""};if(el){var p=el.getAttribute("data-project")||el.getAttribute("data-project-id");if(p)cfg.projectId=p;var a=el.getAttribute("data-api");if(a)cfg.api=a.replace(/\\/+$/,"");var et=el.getAttribute("data-event-type");if(et)cfg.eventType=et}if(!cfg.projectId)return;function hex(n){var s="";for(var i=0;i<n;i++)s=s+Math.floor(Math.random()*16).toString(16);return s}function key(name){return name+"_"+cfg.projectId}function setCookie(name,val,days){try{var exp=new Date(Date.now()+days*86400000).toUTCString();document.cookie=name+"="+val+"; path=/; max-age="+days*86400+"; expires="+exp+"; SameSite=Lax"}catch(e){}}function readCookie(name){try{var m=document.cookie.match(new RegExp("(?:^|; )\\\\"+name+"=([^;]*)"));return m?decodeURIComponent(m[1]):null}catch(e){return null}}function visitorId(){var v=readCookie(key("trk_vid"));if(v)return v;v="v_"+hex(16);setCookie(key("trk_vid"),v,365);return v}function sessionToken(){try{var t=sessionStorage.getItem(key("trk_ses"));if(t)return t;t="s_"+hex(8);sessionStorage.setItem(key("trk_ses"),t);return t}catch(e){return"s_"+hex(8)}}function alreadySent(){try{return sessionStorage.getItem(key("trk_sent"))==="1"}catch(e){return false}}function markSent(){try{sessionStorage.setItem(key("trk_sent"),"1")}catch(e){}}function leadSent(){try{return sessionStorage.getItem(key("trk_lead"))==="1"}catch(e){return false}}function markLeadSent(){try{sessionStorage.setItem(key("trk_lead"),"1")}catch(e){}}function utms(){var out={};try{var q=new URLSearchParams(window.location.search);["utm_source","utm_medium","utm_campaign","utm_term","utm_content"].forEach(function(k){var v=q.get(k);if(v)out[k]=v})}catch(e){}return out}function parseUA(ua){var d={deviceType:"desktop",osName:"",osVersion:"",browserName:"",browserVer:""};if(!ua)return d;var m;var mobile=/android|webos|iphone|ipod|blackberry|iemobile|opera\\s*mini|mobile/i.test(ua);var tablet=/ipad|tablet|playbook/i.test(ua);d.deviceType=tablet?"tablet":mobile?"mobile":"desktop";if((m=ua.match(/Windows\\s*NT\\s*([0-9.]+)/))){d.osName="Windows";d.osVersion=m[1]}else if((m=ua.match(/Mac\\s*OS\\s*X\\s*([0-9_.]+)/))){d.osName="macOS";d.osVersion=m[1].replace(/_/g,".")}else if((m=ua.match(/Android\\s*([0-9.]+)/))){d.osName="Android";d.osVersion=m[1]}else if((m=ua.match(/(?:CPU\\s*OS|like\\s*Mac\\s*OS\\s*X)\\s*([0-9_.]+)/))){d.osName="iOS";d.osVersion=m[1].replace(/_/g,".")}else if(/Linux/i.test(ua)){d.osName="Linux"}if((m=ua.match(/Edg\\/([0-9.]+)/))){d.browserName="Edge";d.browserVer=m[1]}else if((m=ua.match(/Firefox\\/([0-9.]+)/))){d.browserName="Firefox";d.browserVer=m[1]}else if((m=ua.match(/Chrome\\/([0-9.]+)/))){d.browserName="Chrome";d.browserVer=m[1]}else if((m=ua.match(/Safari\\/([0-9.]+)/))){d.browserName="Safari";d.browserVer=m[1]}return d}function buildPayload(eventType,extra){var u=parseUA(navigator.userAgent||"");var s=utms();var w=window.screen?window.screen.width:null;var h=window.screen?window.screen.height:null;var title="";try{title=document.title||""}catch(e){}var payload={projectId:cfg.projectId,visitorId:visitorId(),sessionToken:sessionToken(),eventType:eventType||"pageview",referrer:document.referrer||null,pageTitle:title||null,screenW:w||null,screenH:h||null,utmSource:s.utm_source||null,utmMedium:s.utm_medium||null,utmCampaign:s.utm_campaign||null,utmTerm:s.utm_term||null,utmContent:s.utm_content||null,deviceType:u.deviceType,osName:u.osName||null,osVersion:u.osVersion||null,browserName:u.browserName||null,browserVer:u.browserVer||null,pageUrl:window.location.href,timestamp:new Date().toISOString()};if(${typeof options.extra === "object" && options.extra ? `true` : `false`}){var _extra=${JSON.stringify(options.extra)};for(var k in _extra){if(Object.prototype.hasOwnProperty.call(_extra,k))payload[k]=_extra[k]}}if(extra){for(var k in extra){if(Object.prototype.hasOwnProperty.call(extra,k))payload[k]=extra[k]}}return payload}function send(payload){fetch(cfg.api+"/api/tracker/ingest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),keepalive:true}).catch(function(){})}var leadDispatched=false;function triggerLead(source){if(leadDispatched)return;leadDispatched=true;markLeadSent();send(buildPayload("lead",{leadSource:source||"form"}))}function isThankYouPage(){if(cfg.eventType==="lead")return true;var path=location.pathname.toLowerCase();return new RegExp("${escapedThankYou}","i").test(path)}document.addEventListener("submit",function(){triggerLead("submit")},true);document.addEventListener("click",function(e){try{var target=e.target;if(!target||!target.closest)return;var btn=target.closest("button[type='submit'],input[type='submit'],.flexi-submit-btn,[data-form-submit]");if(btn)triggerLead("click")}catch(e){}},true);if(typeof window.jQuery!=="undefined"){try{window.jQuery(document).ajaxSuccess(function(evt,xhr,settings){if(settings&&settings.url&&(settings.url.indexOf("contact_submission")!==-1||settings.url.indexOf("lead")!==-1||settings.url.indexOf("form")!==-1||settings.url.indexOf("admin-ajax")!==-1)){triggerLead("ajaxSuccess")}})}catch(e){}}function boot(){if(isThankYouPage()){if(!leadSent()){leadDispatched=true;markLeadSent();send(buildPayload("lead",{leadSource:"thankyou"}))}else{send(buildPayload("pageview"))}}else{if(alreadySent())return;markSent();send(buildPayload("pageview"))}}${customEvents ? `window.VisitorTracker={trackLead:function(extra){if(extra){try{sessionStorage.setItem(key("trk_lead_extra"),JSON.stringify(extra))}catch(e){}}triggerLead("manual")},trackPageView:function(){send(buildPayload("pageview"))},getVisitorId:function(){return visitorId()},getSessionId:function(){return sessionToken()},trackEvent:function(name,data){send(buildPayload("custom",{eventType:"custom",customEventName:name,customData:data||{}}))}};` : ""}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",boot,{once:true});else boot()})();`;
 }
 
 // ---------------------------------------------------------------------------

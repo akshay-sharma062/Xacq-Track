@@ -14,6 +14,8 @@
  *   - urlHost: the origin host embedded in a URL (null when unparseable).
  *   - rehostInboundUrl: rewrite ONLY the host+scheme of a stored inboundUrl,
  *     preserving the path (?client=…&conn=…) verbatim — idempotent.
+ *   - maskUrl: mask sensitive query parameters (conn/token/secret) for safe
+ *     return to callers.
  */
 
 /** The origin host (with port) of an absolute URL, or null if unparseable. */
@@ -41,4 +43,27 @@ export function rehostInboundUrl(storedUrl: string, newBase: string): string | n
   }
   const next = `${b.protocol}//${b.host}${s.pathname}${s.search}`;
   return next === storedUrl ? storedUrl : next;
+}
+
+/**
+ * Mask sensitive query parameters (conn, token, secret, key) in a URL so it
+ * is safe to return to callers without exposing identifiers.
+ */
+export function maskUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const key of ["conn", "token", "secret", "key"]) {
+      if (u.searchParams.has(key)) {
+        const val = u.searchParams.get(key);
+        if (val && val.length > 8) {
+          u.searchParams.set(key, val.slice(0, 4) + "••••" + val.slice(-4));
+        } else if (val) {
+          u.searchParams.set(key, "••••");
+        }
+      }
+    }
+    return u.toString();
+  } catch {
+    return url;
+  }
 }
