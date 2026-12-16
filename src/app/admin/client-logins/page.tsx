@@ -9,6 +9,8 @@ interface AdAccountOpt {
   name: string;
   currency: string;
   status: string;
+  /** owning client's name — shown as a tag when the list mixes multiple clients. */
+  clientName?: string;
 }
 
 interface ClientOpt {
@@ -95,9 +97,12 @@ export default function ClientLoginsPage() {
     load();
   }, [load]);
 
-  const selectedClient = clientById[clientId];
-  // ad accounts available for the chosen client (drives the create-form selector)
-  const availableAccounts: AdAccountOpt[] = selectedClient?.adAccounts ?? [];
+  // The FULL ad-account list across every client, tagged with the owning
+  // client's name so it stays readable when grouped. The create form shows
+  // this (not just the selected client's accounts) per admin request.
+  const allAdAccounts: AdAccountOpt[] = (data?.clients ?? []).flatMap((c) =>
+    (c.adAccounts ?? []).map((a) => ({ ...a, clientName: c.name })),
+  );
 
   function toggleCreateAccount(id: string) {
     setAdAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -303,24 +308,24 @@ export default function ClientLoginsPage() {
                 </select>
               </div>
 
-              {/* Ad-account selector — a single skills-style dropdown listing all
-                  of the client's ad accounts; check any number you like. */}
-              {availableAccounts.length > 0 && (
-                <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
-                  <label style={labelStyle}>
-                    Ad accounts this client login can see
-                    <span style={{ fontWeight: 400, color: "#6b7280" }}>
-                      {" "}— pick one or more; leave empty for all {availableAccounts.length}
-                    </span>
-                  </label>
-                  <MultiSelect
-                    options={availableAccounts}
-                    selected={adAccountIds}
-                    onToggle={toggleCreateAccount}
-                    placeholder={`All ${availableAccounts.length} accounts (default)`}
-                  />
-                </div>
-              )}
+              {/* Ad-account selector — shows ALL ad accounts (across every
+                  client), grouped + tagged by client, so the admin can hand a
+                  login any mix they want. The backend still scopes each login
+                  to the client chosen above. */}
+              <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
+                <label style={labelStyle}>
+                  Ad accounts this client login can see
+                  <span style={{ fontWeight: 400, color: "#6b7280" }}>
+                    {" "}— pick one or more; leave empty for all {allAdAccounts.length}
+                  </span>
+                </label>
+                <MultiSelect
+                  options={allAdAccounts}
+                  selected={adAccountIds}
+                  onToggle={toggleCreateAccount}
+                  placeholder={`All ${allAdAccounts.length} accounts (default)`}
+                />
+              </div>
             </div>
 
             <button type="submit" disabled={busy} style={{ marginTop: 16, ...submitStyle }}>
@@ -590,10 +595,28 @@ function MultiSelect({
                   >
                     {checked ? "✓" : ""}
                   </span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
                     {o.name}
                     {o.currency ? <span style={{ color: "#6b7280", fontSize: 11, marginLeft: 6 }}>({o.currency})</span> : null}
                   </span>
+                  {o.clientName ? (
+                    <span
+                      style={{
+                        color: "#8b5cf6",
+                        background: "rgba(139,92,246,0.14)",
+                        border: "1px solid rgba(139,92,246,0.3)",
+                        borderRadius: 5,
+                        padding: "1px 6px",
+                        fontSize: 10,
+                        fontWeight: 600,
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                      title={`Owned by ${o.clientName}`}
+                    >
+                      {o.clientName}
+                    </span>
+                  ) : null}
                 </div>
               );
             })
