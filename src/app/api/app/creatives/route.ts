@@ -8,6 +8,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = req.nextUrl;
   const clientId = searchParams.get("clientId");
+  const adAccountId = searchParams.get("adAccountId");
 
   // Scope to visible clients + visible ad accounts. A client login scoped to a
   // single client AND (optionally) a subset of that client's ad accounts sees
@@ -15,11 +16,35 @@ export async function GET(req: NextRequest) {
   const visible = await visibleClients(session);
   const visibleAdAccounts = await visibleAdAccountIds(session);
 
+  // Ad-account options for the toolbar dropdown: every ad account in this
+  // user's visible scope (narrowed to the selected client when one is set).
+  const adAccounts = await prisma.adAccount.findMany({
+    where: {
+      id: { in: visibleAdAccounts },
+      ...(clientId ? { clientId } : {}),
+    },
+    select: { id: true, metaId: true, name: true, currency: true, clientId: true },
+    orderBy: { name: "asc" },
+  });
+
+  // The dropdown sends an ad-account META id; the Ad model keys on the Prisma
+  // CUID, so resolve metaId -> cuid within the visible set only.
+  const metaIdToCuid = new Map(adAccounts.map((a) => [a.metaId, a.id]));
+
   const adWhere: Record<string, unknown> = {
     clientId: { in: visible },
     adAccountId: { in: visibleAdAccounts },
   };
   if (clientId) adWhere.clientId = clientId;
+  // Optional view filter: narrow to a single ad account. The meta id must
+  // resolve to one of this user's visible accounts; an unknown/foreign id
+  // filters to an EMPTY set (never widens scope, never leaks a sibling's
+  // account). A client login that was granted only some of a client's
+  // ad accounts therefore can't probe for the ones they weren't given.
+  if (adAccountId) {
+    const cuid = metaIdToCuid.get(adAccountId);
+    adWhere.adAccountId = cuid ?? { in: [] };
+  }
 
   try {
     const [ads, campaigns, clients] = await Promise.all([
@@ -128,7 +153,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ creatives, campaigns, clients });
+    return NextResponse.json({ creatives, campaigns, clients, adAccounts });
   } catch (err) {
     console.error("[creatives API] error:", err);
     return NextResponse.json(

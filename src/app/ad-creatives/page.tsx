@@ -22,8 +22,9 @@ interface CreativeRow {
   adDestinationUrl: string | null;
   campaignName: string | null;
   adSetName: string | null;
-  adAccountName: string;
-  currency: string;
+  adAccountMetaId: string | null;
+  adAccountName: string | null;
+  currency: string | null;
   spend: {
     day: string;
     spend: number;
@@ -45,10 +46,18 @@ interface ClientOption {
   name: string;
 }
 
+interface AdAccountOption {
+  id: string;
+  metaId: string;
+  name: string;
+  currency: string;
+}
+
 interface ApiResponse {
   creatives: CreativeRow[];
   campaigns: Campaign[];
   clients: ClientOption[];
+  adAccounts: AdAccountOption[];
 }
 
 function fmtDate(iso: string | null): string {
@@ -63,9 +72,9 @@ function fmt(n: number | null | undefined): string {
   return String(Math.round(n));
 }
 
-function fmtMoney(n: number | null | undefined, currency = "INR"): string {
+function fmtMoney(n: number | null | undefined, currency?: string | null): string {
   if (n == null) return "₹—";
-  const sym = currency === "INR" ? "₹" : "$";
+  const sym = (currency ?? "INR") === "INR" ? "₹" : "$";
   return sym + fmt(n);
 }
 
@@ -73,6 +82,7 @@ export default function AdCreativesPage() {
   const [data, setData] = useState<ApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [clientFilter, setClientFilter] = useState("");
+  const [adAccountFilter, setAdAccountFilter] = useState("");
   const [campaignFilter, setCampaignFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [lightbox, setLightbox] = useState<CreativeRow | null>(null);
@@ -82,6 +92,7 @@ export default function AdCreativesPage() {
     try {
       const params = new URLSearchParams();
       if (clientFilter) params.set("clientId", clientFilter);
+      if (adAccountFilter) params.set("adAccountId", adAccountFilter);
       const res = await fetch(`/api/app/creatives?${params}`, {
         credentials: "same-origin",
         cache: "no-store",
@@ -97,7 +108,7 @@ export default function AdCreativesPage() {
     } finally {
       setLoading(false);
     }
-  }, [clientFilter]);
+  }, [clientFilter, adAccountFilter]);
 
   useEffect(() => {
     fetchCreatives();
@@ -106,6 +117,8 @@ export default function AdCreativesPage() {
   const filtered = data?.creatives.filter((row) => {
     if (campaignFilter && row.campaignName !== campaignFilter) return false;
     if (typeFilter && row.creative?.type !== typeFilter) return false;
+    // Ad-account view filter: match on the row's ad account meta id.
+    if (adAccountFilter && row.adAccountMetaId !== adAccountFilter) return false;
     return true;
   }) || [];
 
@@ -147,11 +160,30 @@ export default function AdCreativesPage() {
               <select
                 className="toolbar-select"
                 value={clientFilter}
-                onChange={(e) => { setClientFilter(e.target.value); setCampaignFilter(""); setLightbox(null); }}
+                onChange={(e) => { setClientFilter(e.target.value); setAdAccountFilter(""); setCampaignFilter(""); setLightbox(null); }}
               >
                 <option value="">All clients</option>
                 {data?.clients.map((c) => (
                   <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Ad Account filter: narrow creatives to one specific ad account.
+              Shown when the user's visible scope contains at least one ad
+              account (owner/admin always; a client login sees just theirs). */}
+          {data && data.adAccounts.length > 0 && (
+            <div className="toolbar-group">
+              <label className="toolbar-label">Ad Account</label>
+              <select
+                className="toolbar-select"
+                value={adAccountFilter}
+                onChange={(e) => setAdAccountFilter(e.target.value)}
+              >
+                <option value="">All ad accounts</option>
+                {data.adAccounts.map((a) => (
+                  <option key={a.id} value={a.metaId}>{a.name} ({a.currency})</option>
                 ))}
               </select>
             </div>
