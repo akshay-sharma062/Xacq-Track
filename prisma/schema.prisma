@@ -590,6 +590,10 @@ model User {
   role        String @default("viewer")
   status      String @default("active")
   clientAccess String // JSON array of client ids; empty = all in workspace
+  // D-client-logins: JSON array of AdAccount ids this user may see. Empty =
+  // every ad account belonging to the user's visible clients. Lets an admin
+  // hand a client login a subset of their own client's ad accounts.
+  adAccountAccess String @default("[]")
   phoneMask   Boolean @default(true) // if true, this role only sees last-4
   twoFactor   Boolean @default(false)
   totpSecret  String?

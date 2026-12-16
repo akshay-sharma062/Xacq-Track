@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { currentUser } from "@/lib/session";
+import { currentUser, visibleClients, visibleAdAccountIds } from "@/lib/session";
 
 export async function GET(req: NextRequest) {
   const session = await currentUser();
@@ -9,12 +9,16 @@ export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const clientId = searchParams.get("clientId");
 
-  // Scope to visible clients
-  const visible = session.clientIds.length > 0
-    ? session.clientIds
-    : (await prisma.client.findMany({ where: { workspaceId: session.workspaceId }, select: { id: true } })).map(c => c.id);
+  // Scope to visible clients + visible ad accounts. A client login scoped to a
+  // single client AND (optionally) a subset of that client's ad accounts sees
+  // only the matching ads here.
+  const visible = await visibleClients(session);
+  const visibleAdAccounts = await visibleAdAccountIds(session);
 
-  const adWhere: Record<string, unknown> = { clientId: { in: visible } };
+  const adWhere: Record<string, unknown> = {
+    clientId: { in: visible },
+    adAccountId: { in: visibleAdAccounts },
+  };
   if (clientId) adWhere.clientId = clientId;
 
   try {

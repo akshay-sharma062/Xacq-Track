@@ -3,9 +3,18 @@
 import { useState, useEffect, useCallback } from "react";
 import { Topbar } from "@/app/components/Topbar";
 
+interface AdAccountOpt {
+  id: string;
+  metaId: string;
+  name: string;
+  currency: string;
+  status: string;
+}
+
 interface ClientOpt {
   id: string;
   name: string;
+  adAccounts: AdAccountOpt[];
 }
 
 interface LoginRow {
@@ -19,6 +28,8 @@ interface LoginRow {
   clientId: string | null;
   clientNames: string[];
   access: string;
+  adAccountAccess: string[];
+  adAccountScoped: boolean;
   createdAt: string;
   isBootstrap: boolean;
 }
@@ -53,11 +64,16 @@ export default function ClientLoginsPage() {
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("viewer");
   const [showPw, setShowPw] = useState(false);
+  const [adAccountIds, setAdAccountIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  const clientNames: Record<string, string> = {};
-  for (const c of data?.clients ?? []) clientNames[c.id] = c.name;
+  // manage-expander for existing logins
+  const [managingId, setManagingId] = useState<string | null>(null);
+  const [manageSel, setManageSel] = useState<string[]>([]);
+
+  const clientById: Record<string, ClientOpt> = {};
+  for (const c of data?.clients ?? []) clientById[c.id] = c;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -78,6 +94,14 @@ export default function ClientLoginsPage() {
     load();
   }, [load]);
 
+  const selectedClient = clientById[clientId];
+  // ad accounts available for the chosen client (drives the create-form selector)
+  const availableAccounts: AdAccountOpt[] = selectedClient?.adAccounts ?? [];
+
+  function toggleCreateAccount(id: string) {
+    setAdAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -87,7 +111,15 @@ export default function ClientLoginsPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ clientId, name, email, username, password, role }),
+        body: JSON.stringify({
+          clientId,
+          name,
+          email,
+          username,
+          password,
+          role,
+          adAccountIds, // [] = all of the client's ad accounts
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -98,6 +130,7 @@ export default function ClientLoginsPage() {
       setPassword("");
       setClientId("");
       setRole("viewer");
+      setAdAccountIds([]);
       await load();
     } catch (err) {
       setMsg({ kind: "err", text: err instanceof Error ? err.message : "Failed to create login." });
@@ -143,13 +176,48 @@ export default function ClientLoginsPage() {
     }
   }
 
+  function openManage(row: LoginRow) {
+    setManagingId(row.id);
+    setManageSel(row.adAccountAccess);
+  }
+
+  function closeManage() {
+    setManagingId(null);
+    setManageSel([]);
+  }
+
+  async function handleSaveAccounts(row: LoginRow) {
+    try {
+      const res = await fetch("/api/admin/client-logins/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ userId: row.id, adAccountIds: manageSel }),
+      });
+      const json = await res.json();
+      setMsg({
+        kind: res.ok ? "ok" : "err",
+        text: res.ok
+          ? `Ad-account access updated for ${row.email}${manageSel.length === 0 ? " (all accounts)" : ""}.`
+          : json.error ?? "Failed to update ad-account access.",
+      });
+      if (res.ok) {
+        closeManage();
+        await load();
+      }
+    } catch {
+      setMsg({ kind: "err", text: "Network error." });
+    }
+  }
+
   return (
     <div className="page-body">
       <Topbar title="Client logins" crumb="Admin · Client logins" />
       <div className="page-main">
         <p style={{ color: "#9aa3b2", marginTop: 4, marginBottom: 20 }}>
           Create sign-in credentials for a client. A client login sees <strong>only their own client&rsquo;s data</strong> —
-          every screen and report is scoped to the client you select below.
+          and you can further limit <strong>which of that client&rsquo;s ad accounts</strong> they can see. Leave the
+          ad-account list empty to grant access to all of the client&rsquo;s ad accounts.
         </p>
 
         {msg && (
@@ -175,7 +243,12 @@ export default function ClientLoginsPage() {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
               <div>
                 <label style={labelStyle}>Client</label>
-                <select style={inputStyle} value={clientId} onChange={(e) => setClientId(e.target.value)} required>
+                <select
+                  style={inputStyle}
+                  value={clientId}
+                  onChange={(e) => { setClientId(e.target.value); setAdAccountIds([]); }}
+                  required
+                >
                   <option value="">Select client…</option>
                   {(data?.clients ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
@@ -228,6 +301,59 @@ export default function ClientLoginsPage() {
                   <option value="sales_rep">Sales Rep</option>
                 </select>
               </div>
+
+              {/* Ad-account selector — appears once a client with accounts is chosen */}
+              {availableAccounts.length > 0 && (
+                <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
+                  <label style={labelStyle}>
+                    Ad accounts this client login can see
+                    <span style={{ fontWeight: 400, color: "#6b7280" }}>
+                      {" "}— none selected = all {availableAccounts.length} account(s)
+                    </span>
+                  </label>
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 8,
+                      padding: 10,
+                      background: "#0d0f13",
+                      border: "1px solid #252a33",
+                      borderRadius: 8,
+                    }}
+                  >
+                    {availableAccounts.map((a) => {
+                      const checked = adAccountIds.includes(a.id);
+                      return (
+                        <label
+                          key={a.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "5px 10px",
+                            borderRadius: 6,
+                            cursor: "pointer",
+                            fontSize: 12,
+                            background: checked ? "#1e3a5f" : "transparent",
+                            border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                            color: checked ? "#60a5fa" : "#d1d5db",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCreateAccount(a.id)}
+                            style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                          />
+                          <span>{a.name}</span>
+                          <span style={{ color: "#6b7280", fontSize: 11 }}>({a.currency})</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <button type="submit" disabled={busy} style={{ marginTop: 16, ...submitStyle }}>
@@ -244,44 +370,112 @@ export default function ClientLoginsPage() {
           ) : (data?.logins ?? []).length === 0 ? (
             <div style={{ color: "#9aa3b2", padding: 20, textAlign: "center" }}>No logins yet.</div>
           ) : (
-            <table className="tbl" style={{ width: "100%", borderCollapse: "collapse" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid #252a33", textAlign: "left", color: "#6b7280", fontSize: 11 }}>
                   <th style={{ padding: "8px 10px" }}>Name / Email</th>
                   <th style={{ padding: "8px 10px" }}>Client</th>
+                  <th style={{ padding: "8px 10px" }}>Ad accounts</th>
                   <th style={{ padding: "8px 10px" }}>Role</th>
-                  <th style={{ padding: "8px 10px" }}>2FA</th>
-                  <th style={{ padding: "8px 10px" }}>Created</th>
                   <th style={{ padding: "8px 10px", textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {(data?.logins ?? []).map((u) => (
-                  <tr key={u.id} style={{ borderBottom: "1px solid #1a1d24", fontSize: 13 }}>
-                    <td style={{ padding: "10px" }}>
-                      <div style={{ color: "#e5e7eb", fontWeight: 600 }}>{u.name}</div>
-                      <div style={{ color: "#6b7280", fontSize: 12, fontFamily: "monospace" }}>{u.email}</div>
-                    </td>
-                    <td style={{ padding: "10px", color: "#9aa3b2" }}>
-                      {u.access === "all" ? <span style={{ color: "#fbbf24" }}>All clients</span> : (u.clientNames.join(", ") || "—")}
-                    </td>
-                    <td style={{ padding: "10px" }}>
-                      <span className="badge accent" style={{ fontSize: 11 }}>{ROLE_LABEL[u.role] ?? u.role}</span>
-                    </td>
-                    <td style={{ padding: "10px" }}>{u.twoFactor ? <span style={{ color: "#34d399" }}>on</span> : <span style={{ color: "#6b7280" }}>off</span>}</td>
-                    <td style={{ padding: "10px", color: "#9aa3b2", fontSize: 12 }}>{fmtDate(u.createdAt)}</td>
-                    <td style={{ padding: "10px", textAlign: "right", whiteSpace: "nowrap" }}>
-                      {u.isBootstrap ? (
-                        <span style={{ color: "#6b7280", fontSize: 12 }}>protected</span>
-                      ) : (
-                        <>
-                          <button onClick={() => handleReset(u.id)} style={smallBtnStyle}>Reset pw</button>
-                          <button onClick={() => handleDelete(u)} style={{ ...smallBtnStyle, marginLeft: 6, color: "#f87171" }}>Delete</button>
-                        </>
+                {(data?.logins ?? []).map((u) => {
+                  const accounts = u.clientId ? clientById[u.clientId]?.adAccounts ?? [] : [];
+                  const isManaging = managingId === u.id;
+                  return (
+                    <tr key={u.id} style={{ borderBottom: "1px solid #1a1d24", fontSize: 13 }}>
+                      <td style={{ padding: "10px" }}>
+                        <div style={{ color: "#e5e7eb", fontWeight: 600 }}>{u.name}</div>
+                        <div style={{ color: "#6b7280", fontSize: 12, fontFamily: "monospace" }}>{u.email}</div>
+                      </td>
+                      <td style={{ padding: "10px", color: "#9aa3b2" }}>
+                        {u.access === "all" ? <span style={{ color: "#fbbf24" }}>All clients</span> : (u.clientNames.join(", ") || "—")}
+                      </td>
+                      <td style={{ padding: "10px", color: "#9aa3b2", fontSize: 12 }}>
+                        {u.access === "all" ? (
+                          <span>All ad accounts</span>
+                        ) : u.adAccountScoped ? (
+                          <span style={{ color: "#60a5fa" }}>
+                            {u.adAccountAccess.length} of {accounts.length} selected
+                          </span>
+                        ) : (
+                          <span>{accounts.length || "All"} ad account(s)</span>
+                        )}
+                      </td>
+                      <td style={{ padding: "10px" }}>
+                        <span className="badge accent" style={{ fontSize: 11 }}>{ROLE_LABEL[u.role] ?? u.role}</span>
+                      </td>
+                      <td style={{ padding: "10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                        {u.isBootstrap ? (
+                          <span style={{ color: "#6b7280", fontSize: 12 }}>protected</span>
+                        ) : (
+                          <>
+                            {!u.isBootstrap && u.access !== "all" && (
+                              <button
+                                onClick={() => (isManaging ? closeManage() : openManage(u))}
+                                style={smallBtnStyle}
+                              >
+                        {isManaging ? "Close" : "Edit accounts"}
+                              </button>
+                            )}
+                            <button onClick={() => handleReset(u.id)} style={{ ...smallBtnStyle, marginLeft: 6 }}>Reset pw</button>
+                            <button onClick={() => handleDelete(u)} style={{ ...smallBtnStyle, marginLeft: 6, color: "#f87171" }}>Delete</button>
+                          </>
+                        )}
+                      </td>
+                      {/* Expandable ad-account editor */}
+                      {isManaging && u.access !== "all" && (
+                        <tr style={{ background: "#0d0f13" }}>
+                          <td colSpan={5} style={{ padding: "12px 10px" }}>
+                            <div style={{ fontSize: 11, color: "#9aa3b2", marginBottom: 8 }}>
+                              Ad accounts visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
+                              <span style={{ color: "#6b7280" }}> — none selected = all of {u.clientNames[0] ?? "client"}&rsquo;s accounts</span>
+                            </div>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                              {(accounts.length > 0 ? accounts : u.adAccountAccess.map((id) => ({ id, metaId: id, name: id, currency: "?", status: "" } as AdAccountOpt))).map((a) => {
+                                const checked = manageSel.includes(a.id);
+                                return (
+                                  <label
+                                    key={a.id}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      padding: "5px 10px",
+                                      borderRadius: 6,
+                                      cursor: "pointer",
+                                      fontSize: 12,
+                                      background: checked ? "#1e3a5f" : "transparent",
+                                      border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                                      color: checked ? "#60a5fa" : "#d1d5db",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        setManageSel((prev) =>
+                                          prev.includes(a.id) ? prev.filter((x) => x !== a.id) : [...prev, a.id]
+                                        )
+                                      }
+                                      style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                                    />
+                                    <span>{a.name}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <button onClick={() => handleSaveAccounts(u)} style={submitSmallStyle}>
+                              Save ad-account access
+                            </button>
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -317,6 +511,17 @@ const submitStyle: React.CSSProperties = {
   borderRadius: 8,
   padding: "10px 18px",
   fontSize: 13,
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const submitSmallStyle: React.CSSProperties = {
+  background: "#1e3a5f",
+  color: "#60a5fa",
+  border: "none",
+  borderRadius: 6,
+  padding: "6px 14px",
+  fontSize: 12,
   fontWeight: 600,
   cursor: "pointer",
 };

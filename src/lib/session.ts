@@ -26,6 +26,9 @@ export interface Session {
   role: Role;
   /** client ids this user may see. Empty = all clients in the workspace. */
   clientIds: string[];
+  /** ad-account ids this user may see. Empty = all ad accounts of their
+   *  visible clients (the default); a non-empty list narrows to that subset. */
+  adAccountIds: string[];
   /** when true, this role must see phones masked to the last 4 (spec 5.10). */
   maskPhone: boolean;
 }
@@ -70,6 +73,7 @@ export async function currentUser(): Promise<Session | null> {
     name: user.name,
     role: (ROLES.includes(user.role as Role) ? user.role : "viewer") as Role,
     clientIds: parseClientAccess(user.clientAccess),
+    adAccountIds: parseClientAccess(user.adAccountAccess),
     maskPhone: user.phoneMask,
   };
 }
@@ -82,6 +86,28 @@ export async function visibleClients(s: Session): Promise<string[]> {
     select: { id: true },
   });
   return clients.map((c) => c.id);
+}
+
+/**
+ * Which ad accounts a session can read. Scoped to the user's visible clients
+ * first; if the user has an explicit `adAccountAccess` list (set by an admin
+ * when creating a client login), it is further narrowed to that subset. An
+ * empty `adAccountAccess` means "all accounts of my clients" (the default).
+ */
+export async function visibleAdAccountIds(s: Session): Promise<string[]> {
+  const clientIds = await visibleClients(s);
+  if (clientIds.length === 0) return [];
+  const accounts = await prisma.adAccount.findMany({
+    where: { clientId: { in: clientIds } },
+    select: { id: true },
+  });
+  const all = accounts.map((a) => a.id);
+  // Empty subset = all of the visible clients' accounts (unchanged default).
+  if (s.adAccountIds.length === 0) return all;
+  // Explicit subset: keep only accounts both in the user's client scope AND
+  // in their allow-list (a stale/foreign id in the list never leaks data).
+  const allowed = new Set(s.adAccountIds);
+  return all.filter((id) => allowed.has(id));
 }
 
 /** Mask a phone to its last 4 digits (spec 5.10). Returns the raw value when

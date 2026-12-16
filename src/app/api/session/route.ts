@@ -11,7 +11,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/api-utils";
-import { ROLES, visibleClients } from "@/lib/session";
+import { ROLES, visibleClients, visibleAdAccountIds } from "@/lib/session";
 
 export async function GET() {
   const s = await getSession();
@@ -22,11 +22,16 @@ export async function GET() {
     ? await prisma.client.findMany({ where: { id: { in: visible } }, select: { id: true, name: true } })
     : [];
 
-  // D-01: the ad-account filter options, driven by the AdAccount link rows
-  // (one Meta account today: Upcurvv-FML). Real DB data, not a canned list.
+  // Ad-account filter options, scoped to what THIS user may see: all ad
+  // accounts of their visible clients, further narrowed to their
+  // `adAccountAccess` subset when the admin set one (client logins).
+  const visibleAdAccounts = s ? await visibleAdAccountIds(s) : [];
   const adAccounts = visible.length
     ? await prisma.adAccount.findMany({
-        where: { clientId: { in: visible } },
+        where: {
+          clientId: { in: visible },
+          ...(visibleAdAccounts.length > 0 ? { id: { in: visibleAdAccounts } } : {}),
+        },
         select: { metaId: true, name: true, displayOwnerName: true, currency: true, status: true, clientId: true },
         orderBy: { name: "asc" },
       })
