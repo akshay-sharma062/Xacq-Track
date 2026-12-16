@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback, useRef } from "react";
 import { Topbar } from "@/app/components/Topbar";
 
 interface AdAccountOpt {
@@ -72,12 +72,6 @@ export default function ClientLoginsPage() {
   const [managingId, setManagingId] = useState<string | null>(null);
   const [manageSel, setManageSel] = useState<string[]>([]);
 
-  // "add ad account to a client" form
-  const [acClient, setAcClient] = useState("");
-  const [acMetaId, setAcMetaId] = useState("");
-  const [acName, setAcName] = useState("");
-  const [acBusy, setAcBusy] = useState(false);
-  const [acMsg, setAcMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const clientById: Record<string, ClientOpt> = {};
   for (const c of data?.clients ?? []) clientById[c.id] = c;
@@ -217,41 +211,6 @@ export default function ClientLoginsPage() {
     }
   }
 
-  async function handleAddAdAccount(e: React.FormEvent) {
-    e.preventDefault();
-    setAcBusy(true);
-    setAcMsg(null);
-    try {
-      const r = await fetch("/api/admin/client-logins/ad-accounts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({
-          clientId: acClient,
-          metaId: acMetaId.trim(),
-          name: acName.trim() || undefined,
-        }),
-      });
-      const body = await r.json().catch(() => ({ error: "Could not add ad account." }));
-      if (r.ok) {
-        const c = (data?.clients ?? []).find((x) => x.id === acClient);
-        setAcMsg({
-          kind: "ok",
-          text: `Ad account "${body.adAccount?.name ?? body.adAccount?.metaId}" added to ${c?.name ?? "the client"}.`,
-        });
-        setAcMetaId("");
-        setAcName("");
-        load(); // refresh the client list so the create-form's ad-account list updates too
-      } else {
-        setAcMsg({ kind: "err", text: body.error ?? "Could not add ad account." });
-      }
-    } catch {
-      setAcMsg({ kind: "err", text: "Network error." });
-    } finally {
-      setAcBusy(false);
-    }
-  }
-
   return (
     <div className="page-body">
       <Topbar title="Client logins" crumb="Admin · Client logins" />
@@ -344,56 +303,22 @@ export default function ClientLoginsPage() {
                 </select>
               </div>
 
-              {/* Ad-account selector — appears once a client with accounts is chosen */}
+              {/* Ad-account selector — a single skills-style dropdown listing all
+                  of the client's ad accounts; check any number you like. */}
               {availableAccounts.length > 0 && (
                 <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
                   <label style={labelStyle}>
                     Ad accounts this client login can see
                     <span style={{ fontWeight: 400, color: "#6b7280" }}>
-                      {" "}— none selected = all {availableAccounts.length} account(s)
+                      {" "}— pick one or more; leave empty for all {availableAccounts.length}
                     </span>
                   </label>
-                  <div
-                    style={{
-                      display: "flex",
-                      flexWrap: "wrap",
-                      gap: 8,
-                      padding: 10,
-                      background: "#0d0f13",
-                      border: "1px solid #252a33",
-                      borderRadius: 8,
-                    }}
-                  >
-                    {availableAccounts.map((a) => {
-                      const checked = adAccountIds.includes(a.id);
-                      return (
-                        <label
-                          key={a.id}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            padding: "5px 10px",
-                            borderRadius: 6,
-                            cursor: "pointer",
-                            fontSize: 12,
-                            background: checked ? "#1e3a5f" : "transparent",
-                            border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
-                            color: checked ? "#60a5fa" : "#d1d5db",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleCreateAccount(a.id)}
-                            style={{ accentColor: "#60a5fa", cursor: "pointer" }}
-                          />
-                          <span>{a.name}</span>
-                          <span style={{ color: "#6b7280", fontSize: 11 }}>({a.currency})</span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <MultiSelect
+                    options={availableAccounts}
+                    selected={adAccountIds}
+                    onToggle={toggleCreateAccount}
+                    placeholder={`All ${availableAccounts.length} accounts (default)`}
+                  />
                 </div>
               )}
             </div>
@@ -402,77 +327,6 @@ export default function ClientLoginsPage() {
               {busy ? "Creating…" : "Create client login"}
             </button>
           </form>
-        </div>
-
-        {/* Add an ad account to a client */}
-        <div className="card" style={{ padding: 20, marginBottom: 24 }}>
-          <h2 style={{ fontSize: 15, fontWeight: 700, color: "#e5e7eb", margin: "0 0 4px" }}>Add an ad account to a client</h2>
-          <p style={{ color: "#9aa3b2", fontSize: 12.5, margin: "0 0 14px" }}>
-            Link a second Meta ad account to an existing client so it shows up in the per-login selector.
-            Enter the Meta ad account id (starts with <code>act_</code>). A later Meta pull against the same id
-            merges into this account automatically.
-          </p>
-          <form onSubmit={handleAddAdAccount} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-            <div>
-              <label style={labelStyle}>Client</label>
-              <select
-                style={inputStyle}
-                value={acClient}
-                onChange={(e) => setAcClient(e.target.value)}
-                required
-              >
-                <option value="">Select client…</option>
-                {(data?.clients ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label style={labelStyle}>Meta ad account id</label>
-              <input
-                style={inputStyle}
-                value={acMetaId}
-                onChange={(e) => setAcMetaId(e.target.value)}
-                required
-                placeholder="act_1234567890"
-              />
-            </div>
-
-            <div style={{ gridColumn: "1 / -1" }}>
-              <label style={labelStyle}>Display name (optional)</label>
-              <input
-                style={inputStyle}
-                value={acName}
-                onChange={(e) => setAcName(e.target.value)}
-                placeholder="Defaults to a short label from the id"
-              />
-            </div>
-
-            <div style={{ gridColumn: "1 / -1" }}>
-              <button type="submit" disabled={acBusy} style={submitStyle}>
-                {acBusy ? "Adding…" : "Add ad account"}
-              </button>
-            </div>
-          </form>
-
-          {acMsg && (
-            <div
-              style={{
-                marginTop: 14,
-                padding: "9px 12px",
-                borderRadius: 8,
-                fontSize: 12.5,
-                background: acMsg.kind === "ok" ? "rgba(52,211,153,0.12)" : "rgba(248,113,113,0.12)",
-                color: acMsg.kind === "ok" ? "#34d399" : "#f87171",
-                border: `1px solid ${acMsg.kind === "ok" ? "rgba(52,211,153,0.3)" : "rgba(248,113,113,0.3)"}`,
-              }}
-            >
-              {acMsg.text}
-            </div>
-          )}
         </div>
 
         {/* Existing logins */}
@@ -550,39 +404,19 @@ export default function ClientLoginsPage() {
                               Ad accounts visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
                               <span style={{ color: "#6b7280" }}> — none selected = all of {u.clientNames[0] ?? "client"}&rsquo;s accounts</span>
                             </div>
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-                              {(accounts.length > 0 ? accounts : u.adAccountAccess.map((id) => ({ id, metaId: id, name: id, currency: "?", status: "" } as AdAccountOpt))).map((a) => {
-                                const checked = manageSel.includes(a.id);
-                                return (
-                                  <label
-                                    key={a.id}
-                                    style={{
-                                      display: "flex",
-                                      alignItems: "center",
-                                      gap: 6,
-                                      padding: "5px 10px",
-                                      borderRadius: 6,
-                                      cursor: "pointer",
-                                      fontSize: 12,
-                                      background: checked ? "#1e3a5f" : "transparent",
-                                      border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
-                                      color: checked ? "#60a5fa" : "#d1d5db",
-                                    }}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() =>
-                                        setManageSel((prev) =>
-                                          prev.includes(a.id) ? prev.filter((x) => x !== a.id) : [...prev, a.id]
-                                        )
-                                      }
-                                      style={{ accentColor: "#60a5fa", cursor: "pointer" }}
-                                    />
-                                    <span>{a.name}</span>
-                                  </label>
-                                );
-                              })}
+                            <div style={{ maxWidth: 340, marginBottom: 12 }}>
+                              <MultiSelect
+                                options={
+                                  accounts.length > 0
+                                    ? accounts
+                                    : u.adAccountAccess.map((id) => ({ id, metaId: id, name: id, currency: "?", status: "" } as AdAccountOpt))
+                                }
+                                selected={manageSel}
+                                onToggle={(id) =>
+                                  setManageSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+                                }
+                                placeholder="All accounts (default)"
+                              />
                             </div>
                             <button onClick={() => handleSaveAccounts(u)} style={submitSmallStyle}>
                               Save ad-account access
@@ -598,6 +432,174 @@ export default function ClientLoginsPage() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Skills-style multi-select: one closed control shows the picked items as
+ * removable chips; clicking opens a dropdown where you check/uncheck any
+ * number of options. Used for "which ad accounts can this login see".
+ */
+function MultiSelect({
+  options,
+  selected,
+  onToggle,
+  placeholder,
+}: {
+  options: AdAccountOpt[];
+  selected: string[];
+  onToggle: (id: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Close when clicking anywhere outside the control.
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
+  const picked = options.filter((o) => selected.includes(o.id));
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      {/* the trigger: shows selected chips (or a placeholder) */}
+      <div
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 6,
+          minHeight: 38,
+          padding: "6px 32px 6px 10px",
+          background: "#0d0f13",
+          border: `1px solid ${open ? "#60a5fa" : "#252a33"}`,
+          borderRadius: 8,
+          cursor: "pointer",
+          position: "relative",
+        }}
+      >
+        {picked.length === 0 ? (
+          <span style={{ color: "#6b7280", fontSize: 13 }}>{placeholder ?? "Select…"}</span>
+        ) : (
+          picked.map((o) => (
+            <span
+              key={o.id}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                background: "#1e3a5f",
+                color: "#60a5fa",
+                borderRadius: 6,
+                padding: "3px 8px",
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              {o.name}
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggle(o.id);
+                }}
+                style={{ color: "#93c5fd", cursor: "pointer", lineHeight: 1 }}
+                title="Remove"
+              >
+                ×
+              </span>
+            </span>
+          ))
+        )}
+        {/* caret */}
+        <span
+          style={{
+            position: "absolute",
+            right: 12,
+            top: "50%",
+            transform: `translateY(-50%) ${open ? "rotate(180deg)" : ""}`,
+            color: "#6b7280",
+            fontSize: 10,
+            transition: "transform .12s",
+          }}
+        >
+          ▼
+        </span>
+      </div>
+
+      {/* the dropdown */}
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            zIndex: 30,
+            left: 0,
+            right: 0,
+            top: "calc(100% + 4px)",
+            background: "#0d0f13",
+            border: "1px solid #2a303b",
+            borderRadius: 8,
+            boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+            maxHeight: 240,
+            overflowY: "auto",
+            padding: 4,
+          }}
+        >
+          {options.length === 0 ? (
+            <div style={{ padding: "8px 10px", color: "#6b7280", fontSize: 12 }}>No ad accounts</div>
+          ) : (
+            options.map((o) => {
+              const checked = selected.includes(o.id);
+              return (
+                <div
+                  key={o.id}
+                  onClick={() => onToggle(o.id)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "7px 10px",
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    fontSize: 13,
+                    color: checked ? "#e5e7eb" : "#9aa3b2",
+                    background: checked ? "rgba(96,165,250,0.10)" : "transparent",
+                  }}
+                >
+                  <span
+                    style={{
+                      display: "inline-block",
+                      width: 15,
+                      height: 15,
+                      borderRadius: 4,
+                      border: `1px solid ${checked ? "#60a5fa" : "#3a4150"}`,
+                      background: checked ? "#60a5fa" : "transparent",
+                      color: "#04060a",
+                      textAlign: "center",
+                      lineHeight: "13px",
+                      fontSize: 11,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {checked ? "✓" : ""}
+                  </span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {o.name}
+                    {o.currency ? <span style={{ color: "#6b7280", fontSize: 11, marginLeft: 6 }}>({o.currency})</span> : null}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
     </div>
   );
 }
