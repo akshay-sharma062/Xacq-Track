@@ -32,6 +32,7 @@ import { gate } from "@/lib/api-utils";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
 import { auditAction } from "@/lib/security";
+import { GRANTABLE_TABS, ALWAYS_TABS } from "@/lib/tab-access";
 
 const ALLOWED_ROLES = ["viewer", "media_buyer", "sales_rep"];
 
@@ -65,6 +66,7 @@ export async function GET() {
         twoFactor: true,
         clientAccess: true,
         adAccountAccess: true,
+        tabAccess: true,
         createdAt: true,
       },
       orderBy: { createdAt: "asc" },
@@ -94,6 +96,7 @@ export async function GET() {
   const logins = users.map((u) => {
     const access = parseIdList(u.clientAccess);
     const adAccountAccess = parseIdList(u.adAccountAccess);
+    const tabKeys = parseIdList(u.tabAccess);
     return {
       id: u.id,
       name: u.name,
@@ -107,6 +110,8 @@ export async function GET() {
       access: access.length === 0 ? "all" : "scoped",
       adAccountAccess,
       adAccountScoped: adAccountAccess.length > 0,
+      tabKeys,
+      tabScoped: tabKeys.length > 0,
       createdAt: u.createdAt,
       isBootstrap: u.role === "owner" || u.role === "admin",
     };
@@ -178,6 +183,14 @@ export async function POST(req: NextRequest) {
   const phoneMask = typeof body.phoneMask === "boolean" ? body.phoneMask : role === "viewer";
   const passwordHash = await hashPassword(password);
 
+  // Tab subset: trust only keys the sidebar actually knows (GRANTABLE + the
+  // always-on settings tab), so a stray key can't widen access. Empty = default.
+  const VALID_TABS = new Set([...GRANTABLE_TABS.map((t) => t.key), ...ALWAYS_TABS]);
+  const rawTabKeys = Array.isArray(body.tabKeys)
+    ? (body.tabKeys as unknown[]).filter((x) => typeof x === "string")
+    : [];
+  const tabKeys = rawTabKeys.filter((k) => VALID_TABS.has(k));
+
   const user = await prisma.user.create({
     data: {
       workspaceId: session.workspaceId,
@@ -188,6 +201,7 @@ export async function POST(req: NextRequest) {
       status: "active",
       clientAccess: JSON.stringify([clientId]),
       adAccountAccess: JSON.stringify(adAccountIds), // [] = all client's accounts
+      tabAccess: JSON.stringify(tabKeys), // [] = default grantable set
       phoneMask,
       twoFactor: false,
       passwordHash,
@@ -200,6 +214,7 @@ export async function POST(req: NextRequest) {
     role,
     clientName: client.name,
     adAccountCount: adAccountIds.length,
+    tabCount: tabKeys.length,
   });
 
   return NextResponse.json({ ok: true, userId: user.id, email }, { status: 201 });

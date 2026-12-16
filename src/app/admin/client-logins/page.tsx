@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, useEffect, useCallback, useRef } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { Topbar } from "@/app/components/Topbar";
 import { GRANTABLE_TABS } from "@/lib/tab-access";
 
@@ -324,23 +324,79 @@ export default function ClientLoginsPage() {
                 </select>
               </div>
 
-              {/* Ad-account selector — shows ALL ad accounts (across every
-                  client), grouped + tagged by client, so the admin can hand a
-                  login any mix they want. The backend still scopes each login
-                  to the client chosen above. */}
+              {/* Ad accounts this login can see — a checkbox grid (like the tabs
+                  picker) over ALL ad accounts in the workspace, tagged with the
+                  owning client's name. No act_ id is typed anywhere. The backend
+                  still scopes the login to the client chosen above. */}
               <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
                 <label style={labelStyle}>
                   Ad accounts this client login can see
                   <span style={{ fontWeight: 400, color: "#6b7280" }}>
-                    {" "}— pick one or more; leave empty for all {allAdAccounts.length}
+                    {" "}— tick one or more; leave empty for all {allAdAccounts.length}
                   </span>
                 </label>
-                <MultiSelect
-                  options={allAdAccounts}
-                  selected={adAccountIds}
-                  onToggle={toggleCreateAccount}
-                  placeholder={`All ${allAdAccounts.length} accounts (default)`}
-                />
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: 10,
+                    background: "#0d0f13",
+                    border: "1px solid #252a33",
+                    borderRadius: 8,
+                  }}
+                >
+                  {allAdAccounts.length === 0 ? (
+                    <span style={{ color: "#6b7280", fontSize: 12 }}>
+                      No ad accounts in the workspace yet — run a Meta pull first.
+                    </span>
+                  ) : (
+                    allAdAccounts.map((a) => {
+                      const checked = adAccountIds.includes(a.id);
+                      return (
+                        <label
+                          key={a.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "5px 10px",
+                            borderRadius: 6,
+                            cursor: "pointer",
+                            fontSize: 12,
+                            background: checked ? "#1e3a5f" : "transparent",
+                            border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                            color: checked ? "#60a5fa" : "#d1d5db",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCreateAccount(a.id)}
+                            style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                          />
+                          <span>{a.name}</span>
+                          {a.clientName ? (
+                            <span
+                              style={{
+                                color: "#8b5cf6",
+                                background: "rgba(139,92,246,0.14)",
+                                border: "1px solid rgba(139,92,246,0.3)",
+                                borderRadius: 5,
+                                padding: "0 5px",
+                                fontSize: 10,
+                              }}
+                              title={`Owned by ${a.clientName}`}
+                            >
+                              {a.clientName}
+                            </span>
+                          ) : null}
+                          <span style={{ color: "#6b7280", fontSize: 11 }}>({a.currency})</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
               </div>
 
               {/* Tab / section permissions — which sidebar tabs this login opens.
@@ -483,19 +539,57 @@ export default function ClientLoginsPage() {
                               Ad accounts visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
                               <span style={{ color: "#6b7280" }}> — none selected = all of {u.clientNames[0] ?? "client"}&rsquo;s accounts</span>
                             </div>
-                            <div style={{ maxWidth: 340, marginBottom: 12 }}>
-                              <MultiSelect
-                                options={
-                                  accounts.length > 0
-                                    ? accounts
-                                    : u.adAccountAccess.map((id) => ({ id, metaId: id, name: id, currency: "?", status: "" } as AdAccountOpt))
-                                }
-                                selected={manageSel}
-                                onToggle={(id) =>
-                                  setManageSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-                                }
-                                placeholder="All accounts (default)"
-                              />
+                            <div
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: 8,
+                                padding: 10,
+                                background: "#0d0f13",
+                                border: "1px solid #252a33",
+                                borderRadius: 8,
+                                marginBottom: 12,
+                              }}
+                            >
+                              {accounts.length === 0 ? (
+                                <span style={{ color: "#6b7280", fontSize: 12 }}>
+                                  No ad accounts on {u.clientNames[0] ?? "this client"} yet.
+                                </span>
+                              ) : (
+                                accounts.map((a) => {
+                                  const checked = manageSel.includes(a.id);
+                                  return (
+                                    <label
+                                      key={a.id}
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 6,
+                                        padding: "5px 10px",
+                                        borderRadius: 6,
+                                        cursor: "pointer",
+                                        fontSize: 12,
+                                        background: checked ? "#1e3a5f" : "transparent",
+                                        border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                                        color: checked ? "#60a5fa" : "#d1d5db",
+                                      }}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          setManageSel((prev) =>
+                                            prev.includes(a.id) ? prev.filter((x) => x !== a.id) : [...prev, a.id]
+                                          )
+                                        }
+                                        style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                                      />
+                                      <span>{a.name}</span>
+                                      <span style={{ color: "#6b7280", fontSize: 11 }}>({a.currency})</span>
+                                    </label>
+                                  );
+                                })
+                              )}
                             </div>
 
                             <div style={{ fontSize: 11, color: "#9aa3b2", marginBottom: 8 }}>
@@ -557,192 +651,6 @@ export default function ClientLoginsPage() {
           )}
         </div>
       </div>
-    </div>
-  );
-}
-
-/**
- * Skills-style multi-select: one closed control shows the picked items as
- * removable chips; clicking opens a dropdown where you check/uncheck any
- * number of options. Used for "which ad accounts can this login see".
- */
-function MultiSelect({
-  options,
-  selected,
-  onToggle,
-  placeholder,
-}: {
-  options: AdAccountOpt[];
-  selected: string[];
-  onToggle: (id: string) => void;
-  placeholder?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  // Close when clicking anywhere outside the control.
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
-
-  const picked = options.filter((o) => selected.includes(o.id));
-
-  return (
-    <div ref={ref} style={{ position: "relative" }}>
-      {/* the trigger: shows selected chips (or a placeholder) */}
-      <div
-        onClick={() => setOpen((v) => !v)}
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: 6,
-          minHeight: 38,
-          padding: "6px 32px 6px 10px",
-          background: "#0d0f13",
-          border: `1px solid ${open ? "#60a5fa" : "#252a33"}`,
-          borderRadius: 8,
-          cursor: "pointer",
-          position: "relative",
-        }}
-      >
-        {picked.length === 0 ? (
-          <span style={{ color: "#6b7280", fontSize: 13 }}>{placeholder ?? "Select…"}</span>
-        ) : (
-          picked.map((o) => (
-            <span
-              key={o.id}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                background: "#1e3a5f",
-                color: "#60a5fa",
-                borderRadius: 6,
-                padding: "3px 8px",
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              {o.name}
-              <span
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggle(o.id);
-                }}
-                style={{ color: "#93c5fd", cursor: "pointer", lineHeight: 1 }}
-                title="Remove"
-              >
-                ×
-              </span>
-            </span>
-          ))
-        )}
-        {/* caret */}
-        <span
-          style={{
-            position: "absolute",
-            right: 12,
-            top: "50%",
-            transform: `translateY(-50%) ${open ? "rotate(180deg)" : ""}`,
-            color: "#6b7280",
-            fontSize: 10,
-            transition: "transform .12s",
-          }}
-        >
-          ▼
-        </span>
-      </div>
-
-      {/* the dropdown */}
-      {open && (
-        <div
-          style={{
-            position: "absolute",
-            zIndex: 30,
-            left: 0,
-            right: 0,
-            top: "calc(100% + 4px)",
-            background: "#0d0f13",
-            border: "1px solid #2a303b",
-            borderRadius: 8,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
-            maxHeight: 240,
-            overflowY: "auto",
-            padding: 4,
-          }}
-        >
-          {options.length === 0 ? (
-            <div style={{ padding: "8px 10px", color: "#6b7280", fontSize: 12 }}>No ad accounts</div>
-          ) : (
-            options.map((o) => {
-              const checked = selected.includes(o.id);
-              return (
-                <div
-                  key={o.id}
-                  onClick={() => onToggle(o.id)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "7px 10px",
-                    borderRadius: 6,
-                    cursor: "pointer",
-                    fontSize: 13,
-                    color: checked ? "#e5e7eb" : "#9aa3b2",
-                    background: checked ? "rgba(96,165,250,0.10)" : "transparent",
-                  }}
-                >
-                  <span
-                    style={{
-                      display: "inline-block",
-                      width: 15,
-                      height: 15,
-                      borderRadius: 4,
-                      border: `1px solid ${checked ? "#60a5fa" : "#3a4150"}`,
-                      background: checked ? "#60a5fa" : "transparent",
-                      color: "#04060a",
-                      textAlign: "center",
-                      lineHeight: "13px",
-                      fontSize: 11,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {checked ? "✓" : ""}
-                  </span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
-                    {o.name}
-                    {o.currency ? <span style={{ color: "#6b7280", fontSize: 11, marginLeft: 6 }}>({o.currency})</span> : null}
-                  </span>
-                  {o.clientName ? (
-                    <span
-                      style={{
-                        color: "#8b5cf6",
-                        background: "rgba(139,92,246,0.14)",
-                        border: "1px solid rgba(139,92,246,0.3)",
-                        borderRadius: 5,
-                        padding: "1px 6px",
-                        fontSize: 10,
-                        fontWeight: 600,
-                        whiteSpace: "nowrap",
-                        flexShrink: 0,
-                      }}
-                      title={`Owned by ${o.clientName}`}
-                    >
-                      {o.clientName}
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
     </div>
   );
 }

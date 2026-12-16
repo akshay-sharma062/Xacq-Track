@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/api-utils";
 import { ROLES, visibleClients, visibleAdAccountIds } from "@/lib/session";
+import { effectiveTabKeys } from "@/lib/tab-access";
 
 export async function GET() {
   const s = await getSession();
@@ -49,7 +50,16 @@ export async function GET() {
   // the two fields the `Session` shape doesn't carry: the workspace NAME and
   // the 2FA state. Read from the user row directly (additive: every existing
   // field below is unchanged).
-  const acting = s ? await prisma.user.findUnique({ where: { id: s.userId }, select: { twoFactor: true, workspace: { select: { name: true } } } }) : null;
+  const acting = s
+    ? await prisma.user.findUnique({
+        where: { id: s.userId },
+        select: { twoFactor: true, role: true, tabAccess: true, workspace: { select: { name: true } } },
+      })
+    : null;
+
+  // D-client-logins: which tabs the sidebar should show for this user. null =
+  // every tab (owner/admin); a key list = the scoped client-login grant.
+  const tabKeys = s ? effectiveTabKeys(acting?.role ?? s.role, acting?.tabAccess ?? "[]") : null;
 
   return NextResponse.json({
     session: s
@@ -62,6 +72,8 @@ export async function GET() {
           // D-14 additive fields:
           workspace: acting?.workspace.name ?? null,
           twoFactor: acting?.twoFactor ?? false,
+          // D-client-logins: effective tab grant (null = show all tabs).
+          tabKeys,
         }
       : null,
     clients,

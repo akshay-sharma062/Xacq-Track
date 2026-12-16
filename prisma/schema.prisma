@@ -594,6 +594,10 @@ model User {
   // every ad account belonging to the user's visible clients. Lets an admin
   // hand a client login a subset of their own client's ad accounts.
   adAccountAccess String @default("[]")
+  // D-client-logins: JSON array of tab keys this user may open in the sidebar
+  // (see src/lib/tab-access.ts). Empty = the default grantable tab set for a
+  // client login. Owner/admin ignore this column (they see every tab).
+  tabAccess String @default("[]")
   phoneMask   Boolean @default(true) // if true, this role only sees last-4
   twoFactor   Boolean @default(false)
   totpSecret  String?
