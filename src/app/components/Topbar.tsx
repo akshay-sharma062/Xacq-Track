@@ -48,6 +48,16 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
   const clientId = sp.get("client") ?? "all";
   const adAccountId = sp.get("adAccount") ?? "";
 
+  // The acting user's role decides whether the workspace-wide switchers apply.
+  // A client portal login (viewer / media_buyer / sales_rep) is scoped to their
+  // own client(s) — with a cross-client grant that's 2+, so a "see >1 client"
+  // test would wrongly show them the switcher. Gate on role instead: only
+  // privileged owner/admin get the client + ad-account selectors; a client
+  // login just sees their own data. `me` is null while the session loads, so
+  // `isPrivileged` is false until then (the switchers simply render once the
+  // session resolves).
+  const isPrivileged = me?.role === "owner" || me?.role === "admin";
+
   useEffect(() => {
     fetch("/api/session")
       .then((r) => r.json())
@@ -92,11 +102,11 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
         <h1>{title}</h1>
       </div>
       <div className="row">
-        {/* Client selector: only meaningful when this user can see more than
-            one client. A client portal login (viewer scoped to a single
-            client) has clients.length === 1, so the filter is hidden — they
-            can't and shouldn't switch away from their own client. */}
-        {clients.length > 1 && (
+        {/* Client + ad-account switchers: workspace-wide filters, so they're
+            only for privileged (owner/admin) users. A client login is scoped
+            to their own client(s) — including a cross-client grant (2+
+            clients) — so it just views its own data and never switches. */}
+        {isPrivileged && clients.length > 1 && (
           <select
             value={clientId}
             onChange={(e) => switchClient(e.target.value)}
@@ -110,20 +120,21 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
             ))}
           </select>
         )}
-        {/* D-01: ad-account filter, options from the AdAccount link rows. */}
-        <select
-          value={adAccountId}
-          onChange={(e) => switchAdAccount(e.target.value)}
-          style={{ minWidth: 150 }}
-          title="Filter reports by Meta ad account"
-        >
-          <option value="">All ad accounts</option>
-          {adAccounts.map((a) => (
-            <option key={a.metaId} value={a.metaId}>
-              {a.name} ({a.currency})
-            </option>
-          ))}
-        </select>
+        {isPrivileged && (
+          <select
+            value={adAccountId}
+            onChange={(e) => switchAdAccount(e.target.value)}
+            style={{ minWidth: 150 }}
+            title="Filter reports by Meta ad account"
+          >
+            <option value="">All ad accounts</option>
+            {adAccounts.map((a) => (
+              <option key={a.metaId} value={a.metaId}>
+                {a.name} ({a.currency})
+              </option>
+            ))}
+          </select>
+        )}
         <div className="row" style={{ gap: 6 }}>
           <span className="badge accent">{me?.role ?? "…"}</span>
           <span className="muted" style={{ fontSize: 12 }}>
