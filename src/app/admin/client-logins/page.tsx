@@ -72,6 +72,13 @@ export default function ClientLoginsPage() {
   const [managingId, setManagingId] = useState<string | null>(null);
   const [manageSel, setManageSel] = useState<string[]>([]);
 
+  // "add ad account to a client" form
+  const [acClient, setAcClient] = useState("");
+  const [acMetaId, setAcMetaId] = useState("");
+  const [acName, setAcName] = useState("");
+  const [acBusy, setAcBusy] = useState(false);
+  const [acMsg, setAcMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
   const clientById: Record<string, ClientOpt> = {};
   for (const c of data?.clients ?? []) clientById[c.id] = c;
 
@@ -207,6 +214,41 @@ export default function ClientLoginsPage() {
       }
     } catch {
       setMsg({ kind: "err", text: "Network error." });
+    }
+  }
+
+  async function handleAddAdAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setAcBusy(true);
+    setAcMsg(null);
+    try {
+      const r = await fetch("/api/admin/client-logins/ad-accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          clientId: acClient,
+          metaId: acMetaId.trim(),
+          name: acName.trim() || undefined,
+        }),
+      });
+      const body = await r.json().catch(() => ({ error: "Could not add ad account." }));
+      if (r.ok) {
+        const c = (data?.clients ?? []).find((x) => x.id === acClient);
+        setAcMsg({
+          kind: "ok",
+          text: `Ad account "${body.adAccount?.name ?? body.adAccount?.metaId}" added to ${c?.name ?? "the client"}.`,
+        });
+        setAcMetaId("");
+        setAcName("");
+        load(); // refresh the client list so the create-form's ad-account list updates too
+      } else {
+        setAcMsg({ kind: "err", text: body.error ?? "Could not add ad account." });
+      }
+    } catch {
+      setAcMsg({ kind: "err", text: "Network error." });
+    } finally {
+      setAcBusy(false);
     }
   }
 
@@ -360,6 +402,77 @@ export default function ClientLoginsPage() {
               {busy ? "Creating…" : "Create client login"}
             </button>
           </form>
+        </div>
+
+        {/* Add an ad account to a client */}
+        <div className="card" style={{ padding: 20, marginBottom: 24 }}>
+          <h2 style={{ fontSize: 15, fontWeight: 700, color: "#e5e7eb", margin: "0 0 4px" }}>Add an ad account to a client</h2>
+          <p style={{ color: "#9aa3b2", fontSize: 12.5, margin: "0 0 14px" }}>
+            Link a second Meta ad account to an existing client so it shows up in the per-login selector.
+            Enter the Meta ad account id (starts with <code>act_</code>). A later Meta pull against the same id
+            merges into this account automatically.
+          </p>
+          <form onSubmit={handleAddAdAccount} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <div>
+              <label style={labelStyle}>Client</label>
+              <select
+                style={inputStyle}
+                value={acClient}
+                onChange={(e) => setAcClient(e.target.value)}
+                required
+              >
+                <option value="">Select client…</option>
+                {(data?.clients ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label style={labelStyle}>Meta ad account id</label>
+              <input
+                style={inputStyle}
+                value={acMetaId}
+                onChange={(e) => setAcMetaId(e.target.value)}
+                required
+                placeholder="act_1234567890"
+              />
+            </div>
+
+            <div style={{ gridColumn: "1 / -1" }}>
+              <label style={labelStyle}>Display name (optional)</label>
+              <input
+                style={inputStyle}
+                value={acName}
+                onChange={(e) => setAcName(e.target.value)}
+                placeholder="Defaults to a short label from the id"
+              />
+            </div>
+
+            <div style={{ gridColumn: "1 / -1" }}>
+              <button type="submit" disabled={acBusy} style={submitStyle}>
+                {acBusy ? "Adding…" : "Add ad account"}
+              </button>
+            </div>
+          </form>
+
+          {acMsg && (
+            <div
+              style={{
+                marginTop: 14,
+                padding: "9px 12px",
+                borderRadius: 8,
+                fontSize: 12.5,
+                background: acMsg.kind === "ok" ? "rgba(52,211,153,0.12)" : "rgba(248,113,113,0.12)",
+                color: acMsg.kind === "ok" ? "#34d399" : "#f87171",
+                border: `1px solid ${acMsg.kind === "ok" ? "rgba(52,211,153,0.3)" : "rgba(248,113,113,0.3)"}`,
+              }}
+            >
+              {acMsg.text}
+            </div>
+          )}
         </div>
 
         {/* Existing logins */}
