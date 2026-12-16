@@ -29,6 +29,7 @@ interface LoginRow {
   status: string;
   twoFactor: boolean;
   clientId: string | null;
+  clientIds: string[];
   clientNames: string[];
   access: string;
   adAccountAccess: string[];
@@ -62,7 +63,7 @@ export default function ClientLoginsPage() {
   const [loading, setLoading] = useState(true);
 
   // create form
-  const [clientId, setClientId] = useState("");
+  const [clientIds, setClientIds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
@@ -101,12 +102,26 @@ export default function ClientLoginsPage() {
     load();
   }, [load]);
 
-  // The FULL ad-account list across every client, tagged with the owning
-  // client's name so it stays readable when grouped. The create form shows
-  // this (not just the selected client's accounts) per admin request.
-  const allAdAccounts: AdAccountOpt[] = (data?.clients ?? []).flatMap((c) =>
-    (c.adAccounts ?? []).map((a) => ({ ...a, clientName: c.name })),
-  );
+  // The ad-account pool the create form can tick. It's always tagged with the
+  // owning client's name so a cross-client grant stays readable. When no client
+  // is ticked yet we show every account in the workspace; once one or more
+  // clients are chosen we scope to just those clients' accounts.
+  const allAdAccounts: AdAccountOpt[] = (data?.clients ?? [])
+    .filter((c) => clientIds.length === 0 || clientIds.includes(c.id))
+    .flatMap((c) => (c.adAccounts ?? []).map((a) => ({ ...a, clientName: c.name })));
+
+  function toggleCreateClient(id: string) {
+    setClientIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      // Deselect any ad accounts that no longer belong to a chosen client.
+      setAdAccountIds((acc) =>
+        acc.filter((aid) =>
+          (data?.clients ?? []).some((c) => next.includes(c.id) && (c.adAccounts ?? []).some((a) => a.id === aid))
+        )
+      );
+      return next;
+    });
+  }
 
   function toggleCreateAccount(id: string) {
     setAdAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -126,13 +141,13 @@ export default function ClientLoginsPage() {
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify({
-          clientId,
+          clientIds, // one or more clients; empty is rejected by the backend
           name,
           email,
           username,
           password,
           role,
-          adAccountIds, // [] = all of the client's ad accounts
+          adAccountIds, // [] = all ad accounts of the chosen client(s)
           tabKeys, // [] = default grantable tab set
         }),
       });
@@ -143,7 +158,7 @@ export default function ClientLoginsPage() {
       setEmail("");
       setUsername("");
       setPassword("");
-      setClientId("");
+      setClientIds([]);
       setRole("viewer");
       setAdAccountIds([]);
       setTabKeys([]);
@@ -263,19 +278,60 @@ export default function ClientLoginsPage() {
           <h2 style={{ fontSize: 15, fontWeight: 700, color: "#e5e7eb", margin: "0 0 14px" }}>New client login</h2>
           <form onSubmit={handleCreate}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              {/* Multi-client picker — tick one or more clients so a single login
+                  can reach across them (e.g. two "Abhishek Pal" accounts). */}
               <div>
-                <label style={labelStyle}>Client</label>
-                <select
-                  style={inputStyle}
-                  value={clientId}
-                  onChange={(e) => { setClientId(e.target.value); setAdAccountIds([]); }}
-                  required
+                <label style={labelStyle}>
+                  Clients
+                  <span style={{ fontWeight: 400, color: "#6b7280" }}>
+                    {" "}— tick one or more for cross-client access
+                  </span>
+                </label>
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 6,
+                    padding: 8,
+                    minHeight: 41,
+                    background: "#0d0f13",
+                    border: "1px solid #252a33",
+                    borderRadius: 8,
+                  }}
                 >
-                  <option value="">Select client…</option>
-                  {(data?.clients ?? []).map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
+                  {(data?.clients ?? []).length === 0 ? (
+                    <span style={{ color: "#6b7280", fontSize: 12 }}>No clients yet.</span>
+                  ) : (
+                    (data?.clients ?? []).map((c) => {
+                      const checked = clientIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "4px 10px",
+                            borderRadius: 6,
+                            cursor: "pointer",
+                            fontSize: 12,
+                            background: checked ? "#1e3a5f" : "transparent",
+                            border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                            color: checked ? "#60a5fa" : "#d1d5db",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCreateClient(c.id)}
+                            style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                          />
+                          <span>{c.name}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
               </div>
 
               <div>
@@ -477,7 +533,11 @@ export default function ClientLoginsPage() {
               </thead>
               <tbody>
                 {(data?.logins ?? []).map((u) => {
-                  const accounts = u.clientId ? clientById[u.clientId]?.adAccounts ?? [] : [];
+                  // A cross-client login has one or more clients; its ad-account
+                  // pool is the union of every chosen client's accounts.
+                  const accounts: AdAccountOpt[] = (u.clientIds ?? []).flatMap((cid) =>
+                    (clientById[cid]?.adAccounts ?? []).map((a) => ({ ...a, clientName: clientById[cid]?.name }))
+                  );
                   const isManaging = managingId === u.id;
                   return (
                     <Fragment key={u.id}>
@@ -537,7 +597,7 @@ export default function ClientLoginsPage() {
                       <td colSpan={5} style={{ padding: "12px 10px" }}>
                             <div style={{ fontSize: 11, color: "#9aa3b2", marginBottom: 8 }}>
                               Ad accounts visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
-                              <span style={{ color: "#6b7280" }}> — none selected = all of {u.clientNames[0] ?? "client"}&rsquo;s accounts</span>
+                              <span style={{ color: "#6b7280" }}> — none selected = all {accounts.length || "the clients'"} account(s)</span>
                             </div>
                             <div
                               style={{
@@ -553,7 +613,7 @@ export default function ClientLoginsPage() {
                             >
                               {accounts.length === 0 ? (
                                 <span style={{ color: "#6b7280", fontSize: 12 }}>
-                                  No ad accounts on {u.clientNames[0] ?? "this client"} yet.
+                                  No ad accounts on {u.clientNames.join(", ") || "this login"} yet.
                                 </span>
                               ) : (
                                 accounts.map((a) => {
@@ -585,6 +645,21 @@ export default function ClientLoginsPage() {
                                         style={{ accentColor: "#60a5fa", cursor: "pointer" }}
                                       />
                                       <span>{a.name}</span>
+                                      {a.clientName ? (
+                                        <span
+                                          style={{
+                                            color: "#8b5cf6",
+                                            background: "rgba(139,92,246,0.14)",
+                                            border: "1px solid rgba(139,92,246,0.3)",
+                                            borderRadius: 5,
+                                            padding: "0 5px",
+                                            fontSize: 10,
+                                          }}
+                                          title={`Owned by ${a.clientName}`}
+                                        >
+                                          {a.clientName}
+                                        </span>
+                                      ) : null}
                                       <span style={{ color: "#6b7280", fontSize: 11 }}>({a.currency})</span>
                                     </label>
                                   );

@@ -106,6 +106,7 @@ export async function GET() {
       status: u.status,
       twoFactor: u.twoFactor,
       clientId: access.length === 1 ? access[0] : null,
+      clientIds: access,
       clientNames: access.map((id) => clientName.get(id) ?? id),
       access: access.length === 0 ? "all" : "scoped",
       adAccountAccess,
@@ -138,36 +139,46 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
 
-  const clientId = typeof body.clientId === "string" ? body.clientId.trim() : "";
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const email = (typeof body.email === "string" ? body.email.trim() : "").toLowerCase();
   const username = typeof body.username === "string" ? body.username.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const role = typeof body.role === "string" && ALLOWED_ROLES.includes(body.role) ? body.role : "viewer";
-  // Ad-account subset: only trust ids that actually belong to this client.
+  // Cross-client grant: the login may be given 1..N clients. Accept a
+  // `clientIds` array (new) or fall back to the legacy single `clientId`.
+  const rawClientIds: string[] = Array.isArray(body.clientIds)
+    ? (body.clientIds as unknown[]).filter((x): x is string => typeof x === "string" && (x as string).trim().length > 0)
+    : [];
+  const legacyClientId = typeof body.clientId === "string" ? body.clientId.trim() : "";
+  const clientIds: string[] = rawClientIds.length > 0 ? rawClientIds : legacyClientId ? [legacyClientId] : [];
+  // Ad-account subset: trust only ids that belong to the granted clients.
   const rawAdIds = Array.isArray(body.adAccountIds) ? (body.adAccountIds as unknown[]).filter((x) => typeof x === "string") : [];
 
-  if (!clientId) return NextResponse.json({ error: "clientId is required" }, { status: 400 });
+  if (clientIds.length === 0) return NextResponse.json({ error: "at least one client is required" }, { status: 400 });
   if (!name) return NextResponse.json({ error: "name is required" }, { status: 400 });
   if (!email) return NextResponse.json({ error: "email is required" }, { status: 400 });
   if (password.length < 6) {
     return NextResponse.json({ error: "password must be at least 6 characters" }, { status: 400 });
   }
 
-  const client = await prisma.client.findFirst({
-    where: { id: clientId, workspaceId: session.workspaceId },
+  // Every granted client must exist and live in this admin's workspace — a
+  // foreign id can never widen the login's scope.
+  const clients = await prisma.client.findMany({
+    where: { id: { in: clientIds }, workspaceId: session.workspaceId },
     select: { id: true, name: true },
   });
-  if (!client) {
-    return NextResponse.json({ error: "unknown client or not in your workspace" }, { status: 404 });
+  if (clients.length === 0) {
+    return NextResponse.json({ error: "unknown client(s) or not in your workspace" }, { status: 404 });
   }
+  const validClientIds = clients.map((c) => c.id); // dedupe + drop any the workspace rejects
+  const clientNameMap = new Map(clients.map((c) => [c.id, c.name]));
 
-  // Validate the requested ad-account ids: they must belong to THIS client,
-  // so a stray/foreign id can never widen the login's data scope.
+  // Validate the requested ad-account ids: they must belong to one of the
+  // granted clients, so a stray/foreign id can never widen the data scope.
   let adAccountIds: string[] = [];
   if (rawAdIds.length > 0) {
     const owned = await prisma.adAccount.findMany({
-      where: { id: { in: rawAdIds }, clientId },
+      where: { id: { in: rawAdIds }, clientId: { in: validClientIds } },
       select: { id: true },
     });
     adAccountIds = owned.map((a) => a.id); // intersection = safe subset
@@ -199,8 +210,8 @@ export async function POST(req: NextRequest) {
       username: username || null,
       role,
       status: "active",
-      clientAccess: JSON.stringify([clientId]),
-      adAccountAccess: JSON.stringify(adAccountIds), // [] = all client's accounts
+      clientAccess: JSON.stringify(validClientIds), // 1..N clients granted
+      adAccountAccess: JSON.stringify(adAccountIds), // [] = all of the clients' accounts
       tabAccess: JSON.stringify(tabKeys), // [] = default grantable set
       phoneMask,
       twoFactor: false,
@@ -208,11 +219,11 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  await auditAction(session, clientId, "create_client_login", "user", user.id, {
+  await auditAction(session, validClientIds[0], "create_client_login", "user", user.id, {
     email,
     name,
     role,
-    clientName: client.name,
+    clients: validClientIds.map((id) => clientNameMap.get(id) ?? id),
     adAccountCount: adAccountIds.length,
     tabCount: tabKeys.length,
   });
