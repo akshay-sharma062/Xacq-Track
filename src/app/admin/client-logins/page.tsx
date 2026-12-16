@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { Topbar } from "@/app/components/Topbar";
 
 interface AdAccountOpt {
@@ -385,7 +385,8 @@ export default function ClientLoginsPage() {
                   const accounts = u.clientId ? clientById[u.clientId]?.adAccounts ?? [] : [];
                   const isManaging = managingId === u.id;
                   return (
-                    <tr key={u.id} style={{ borderBottom: "1px solid #1a1d24", fontSize: 13 }}>
+                    <Fragment key={u.id}>
+                    <tr style={{ borderBottom: "1px solid #1a1d24", fontSize: 13 }}>
                       <td style={{ padding: "10px" }}>
                         <div style={{ color: "#e5e7eb", fontWeight: 600 }}>{u.name}</div>
                         <div style={{ color: "#6b7280", fontSize: 12, fontFamily: "monospace" }}>{u.email}</div>
@@ -425,10 +426,13 @@ export default function ClientLoginsPage() {
                           </>
                         )}
                       </td>
-                      {/* Expandable ad-account editor */}
-                      {isManaging && u.access !== "all" && (
-                        <tr style={{ background: "#0d0f13" }}>
-                          <td colSpan={5} style={{ padding: "12px 10px" }}>
+                    </tr>
+                    {/* Expandable ad-account editor — a SIBLING row (valid under
+                        <tbody>), not a child of the main row, else React throws
+                        "In HTML, <tr> cannot be a child of <tr>." */}
+                    {isManaging && u.access !== "all" && (
+                    <tr style={{ background: "#0d0f13" }}>
+                      <td colSpan={5} style={{ padding: "12px 10px" }}>
                             <div style={{ fontSize: 11, color: "#9aa3b2", marginBottom: 8 }}>
                               Ad accounts visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
                               <span style={{ color: "#6b7280" }}> — none selected = all of {u.clientNames[0] ?? "client"}&rsquo;s accounts</span>
@@ -470,10 +474,10 @@ export default function ClientLoginsPage() {
                             <button onClick={() => handleSaveAccounts(u)} style={submitSmallStyle}>
                               Save ad-account access
                             </button>
-                          </td>
-                        </tr>
-                      )}
+                      </td>
                     </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
