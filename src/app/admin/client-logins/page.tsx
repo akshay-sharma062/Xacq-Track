@@ -2,6 +2,7 @@
 
 import { Fragment, useState, useEffect, useCallback, useRef } from "react";
 import { Topbar } from "@/app/components/Topbar";
+import { GRANTABLE_TABS } from "@/lib/tab-access";
 
 interface AdAccountOpt {
   id: string;
@@ -32,6 +33,8 @@ interface LoginRow {
   access: string;
   adAccountAccess: string[];
   adAccountScoped: boolean;
+  tabKeys: string[];
+  tabScoped: boolean;
   createdAt: string;
   isBootstrap: boolean;
 }
@@ -67,12 +70,21 @@ export default function ClientLoginsPage() {
   const [role, setRole] = useState("viewer");
   const [showPw, setShowPw] = useState(false);
   const [adAccountIds, setAdAccountIds] = useState<string[]>([]);
+  const [tabKeys, setTabKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // manage-expander for existing logins
   const [managingId, setManagingId] = useState<string | null>(null);
   const [manageSel, setManageSel] = useState<string[]>([]);
+  const [manageTabs, setManageTabs] = useState<string[]>([]);
+
+  // "add an ad account to a client" card
+  const [acClient, setAcClient] = useState("");
+  const [acMetaId, setAcMetaId] = useState("");
+  const [acName, setAcName] = useState("");
+  const [acBusy, setAcBusy] = useState(false);
+  const [acMsg, setAcMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
 
   const clientById: Record<string, ClientOpt> = {};
@@ -108,6 +120,45 @@ export default function ClientLoginsPage() {
     setAdAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
+  function toggleCreateTab(key: string) {
+    setTabKeys((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  }
+
+  async function handleAddAdAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setAcBusy(true);
+    setAcMsg(null);
+    try {
+      const r = await fetch("/api/admin/client-logins/ad-accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          clientId: acClient,
+          metaId: acMetaId.trim(),
+          name: acName.trim() || undefined,
+        }),
+      });
+      const body = await r.json().catch(() => ({ error: "Could not add ad account." }));
+      if (r.ok) {
+        const c = (data?.clients ?? []).find((x) => x.id === acClient);
+        setAcMsg({
+          kind: "ok",
+          text: `Ad account "${body.adAccount?.name ?? body.adAccount?.metaId}" added to ${c?.name ?? "the client"}.`,
+        });
+        setAcMetaId("");
+        setAcName("");
+        load(); // refresh the client list so the ad-account selector updates too
+      } else {
+        setAcMsg({ kind: "err", text: body.error ?? "Could not add ad account." });
+      }
+    } catch {
+      setAcMsg({ kind: "err", text: "Network error." });
+    } finally {
+      setAcBusy(false);
+    }
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -125,6 +176,7 @@ export default function ClientLoginsPage() {
           password,
           role,
           adAccountIds, // [] = all of the client's ad accounts
+          tabKeys, // [] = default grantable tab set
         }),
       });
       const json = await res.json();
@@ -137,6 +189,7 @@ export default function ClientLoginsPage() {
       setClientId("");
       setRole("viewer");
       setAdAccountIds([]);
+      setTabKeys([]);
       await load();
     } catch (err) {
       setMsg({ kind: "err", text: err instanceof Error ? err.message : "Failed to create login." });
@@ -185,11 +238,17 @@ export default function ClientLoginsPage() {
   function openManage(row: LoginRow) {
     setManagingId(row.id);
     setManageSel(row.adAccountAccess);
+    setManageTabs(row.tabKeys ?? []);
   }
 
   function closeManage() {
     setManagingId(null);
     setManageSel([]);
+    setManageTabs([]);
+  }
+
+  function toggleManageTab(key: string) {
+    setManageTabs((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
   }
 
   async function handleSaveAccounts(row: LoginRow) {
@@ -198,14 +257,14 @@ export default function ClientLoginsPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ userId: row.id, adAccountIds: manageSel }),
+        body: JSON.stringify({ userId: row.id, adAccountIds: manageSel, tabKeys: manageTabs }),
       });
       const json = await res.json();
       setMsg({
         kind: res.ok ? "ok" : "err",
         text: res.ok
-          ? `Ad-account access updated for ${row.email}${manageSel.length === 0 ? " (all accounts)" : ""}.`
-          : json.error ?? "Failed to update ad-account access.",
+          ? `Ad accounts & tab access updated for ${row.email}.`
+          : json.error ?? "Failed to update access.",
       });
       if (res.ok) {
         closeManage();
@@ -326,12 +385,163 @@ export default function ClientLoginsPage() {
                   placeholder={`All ${allAdAccounts.length} accounts (default)`}
                 />
               </div>
+
+              {/* Tab / section permissions — which sidebar tabs this login opens.
+                  Leave empty to grant the default client-login set. */}
+              <div style={{ gridColumn: "1 / -1", marginTop: 6 }}>
+                <label style={labelStyle}>
+                  Tabs / sections this login can access
+                  <span style={{ fontWeight: 400, color: "#6b7280" }}>
+                    {" "}— leave empty for the default {GRANTABLE_TABS.length} tabs
+                  </span>
+                </label>
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: 10,
+                    background: "#0d0f13",
+                    border: "1px solid #252a33",
+                    borderRadius: 8,
+                  }}
+                >
+                  {GRANTABLE_TABS.map((t) => {
+                    const checked = tabKeys.includes(t.key);
+                    return (
+                      <label
+                        key={t.key}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "5px 10px",
+                          borderRadius: 6,
+                          cursor: "pointer",
+                          fontSize: 12,
+                          background: checked ? "#1e3a5f" : "transparent",
+                          border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                          color: checked ? "#60a5fa" : "#d1d5db",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleCreateTab(t.key)}
+                          style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                        />
+                        <span>{t.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <button type="submit" disabled={busy} style={{ marginTop: 16, ...submitStyle }}>
               {busy ? "Creating…" : "Create client login"}
             </button>
           </form>
+        </div>
+
+        {/* Add an ad account to a client */}
+        <div className="card" style={{ padding: 20, marginBottom: 24 }}>
+          <h2 style={{ fontSize: 15, fontWeight: 700, color: "#e5e7eb", margin: "0 0 4px" }}>Add an ad account to a client</h2>
+          <p style={{ color: "#9aa3b2", fontSize: 12.5, margin: "0 0 14px" }}>
+            Link a second Meta ad account to an existing client so it shows up in the ad-account selector.
+            Enter the Meta ad account id (starts with <code>act_</code>). A later Meta pull against the same id
+            merges into this account automatically.
+          </p>
+          <form onSubmit={handleAddAdAccount} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <div>
+              <label style={labelStyle}>Client</label>
+              <select style={inputStyle} value={acClient} onChange={(e) => setAcClient(e.target.value)} required>
+                <option value="">Select client…</option>
+                {(data?.clients ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label style={labelStyle}>Meta ad account id</label>
+              <input
+                style={inputStyle}
+                value={acMetaId}
+                onChange={(e) => setAcMetaId(e.target.value)}
+                required
+                placeholder="act_1234567890"
+              />
+            </div>
+
+            {/* Show what's ALREADY on this client so you never re-add a duplicate id
+                (a duplicate 409s and the count stays the same). */}
+            {clientById[acClient] && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <label style={labelStyle}>
+                  {clientById[acClient]!.name} currently has{" "}
+                  {clientById[acClient]!.adAccounts.length} ad account(s):
+                </label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {clientById[acClient]!.adAccounts.length === 0 ? (
+                    <span style={{ color: "#6b7280", fontSize: 12 }}>none yet — add the first one above</span>
+                  ) : (
+                    clientById[acClient]!.adAccounts.map((a) => (
+                      <span
+                        key={a.id}
+                        style={{
+                          fontSize: 11,
+                          color: "#9aa3b2",
+                          background: "#0d0f13",
+                          border: "1px solid #252a33",
+                          borderRadius: 6,
+                          padding: "3px 8px",
+                          fontFamily: "monospace",
+                        }}
+                        title={a.metaId}
+                      >
+                        {a.name}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div style={{ gridColumn: "1 / -1" }}>
+              <label style={labelStyle}>Display name (optional)</label>
+              <input
+                style={inputStyle}
+                value={acName}
+                onChange={(e) => setAcName(e.target.value)}
+                placeholder="Defaults to a short label from the id"
+              />
+            </div>
+
+            <div style={{ gridColumn: "1 / -1" }}>
+              <button type="submit" disabled={acBusy} style={submitStyle}>
+                {acBusy ? "Adding…" : "Add ad account"}
+              </button>
+            </div>
+          </form>
+
+          {acMsg && (
+            <div
+              style={{
+                marginTop: 14,
+                padding: "9px 12px",
+                borderRadius: 8,
+                fontSize: 12.5,
+                background: acMsg.kind === "ok" ? "rgba(52,211,153,0.12)" : "rgba(248,113,113,0.12)",
+                color: acMsg.kind === "ok" ? "#34d399" : "#f87171",
+                border: `1px solid ${acMsg.kind === "ok" ? "rgba(52,211,153,0.3)" : "rgba(248,113,113,0.3)"}`,
+              }}
+            >
+              {acMsg.text}
+            </div>
+          )}
         </div>
 
         {/* Existing logins */}
@@ -368,13 +578,20 @@ export default function ClientLoginsPage() {
                       </td>
                       <td style={{ padding: "10px", color: "#9aa3b2", fontSize: 12 }}>
                         {u.access === "all" ? (
-                          <span>All ad accounts</span>
-                        ) : u.adAccountScoped ? (
-                          <span style={{ color: "#60a5fa" }}>
-                            {u.adAccountAccess.length} of {accounts.length} selected
-                          </span>
+                          <span>All ad accounts · all tabs</span>
                         ) : (
-                          <span>{accounts.length || "All"} ad account(s)</span>
+                          <>
+                            {u.adAccountScoped ? (
+                              <span style={{ color: "#60a5fa" }}>
+                                {u.adAccountAccess.length} of {accounts.length} ad accounts
+                              </span>
+                            ) : (
+                              <span>{accounts.length || "All"} ad account(s)</span>
+                            )}
+                            {u.tabScoped ? (
+                              <span style={{ color: "#8b5cf6", marginLeft: 6 }}>· {u.tabKeys.length} tab(s)</span>
+                            ) : null}
+                          </>
                         )}
                       </td>
                       <td style={{ padding: "10px" }}>
@@ -423,8 +640,54 @@ export default function ClientLoginsPage() {
                                 placeholder="All accounts (default)"
                               />
                             </div>
+
+                            <div style={{ fontSize: 11, color: "#9aa3b2", marginBottom: 8 }}>
+                              Tabs / sections visible to <strong style={{ color: "#e5e7eb" }}>{u.email}</strong>
+                              <span style={{ color: "#6b7280" }}> — none selected = default {GRANTABLE_TABS.length} tabs</span>
+                            </div>
+                            <div
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: 8,
+                                padding: 10,
+                                background: "#0d0f13",
+                                border: "1px solid #252a33",
+                                borderRadius: 8,
+                                marginBottom: 12,
+                              }}
+                            >
+                              {GRANTABLE_TABS.map((t) => {
+                                const checked = manageTabs.includes(t.key);
+                                return (
+                                  <label
+                                    key={t.key}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      padding: "4px 9px",
+                                      borderRadius: 6,
+                                      cursor: "pointer",
+                                      fontSize: 12,
+                                      background: checked ? "#1e3a5f" : "transparent",
+                                      border: `1px solid ${checked ? "#60a5fa" : "#252a33"}`,
+                                      color: checked ? "#60a5fa" : "#d1d5db",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleManageTab(t.key)}
+                                      style={{ accentColor: "#60a5fa", cursor: "pointer" }}
+                                    />
+                                    <span>{t.label}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
                             <button onClick={() => handleSaveAccounts(u)} style={submitSmallStyle}>
-                              Save ad-account access
+                              Save ad accounts &amp; tabs
                             </button>
                       </td>
                     </tr>
