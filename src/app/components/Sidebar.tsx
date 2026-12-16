@@ -44,6 +44,7 @@ const NAV: Item[] = [
   // ── Admin ───────────────────────────────────────────────────────────
   { section: "Admin", label: "", href: "#" } as unknown as Item,
   { href: "/admin", label: "Team & roles", section: "Admin" },
+  { href: "/admin/client-logins", label: "Client logins", section: "Admin" },
   { href: "/audit", label: "Audit log", section: "Admin" },
 
   // ── Settings ────────────────────────────────────────────────────────

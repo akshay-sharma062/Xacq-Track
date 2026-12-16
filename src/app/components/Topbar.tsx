@@ -92,18 +92,24 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
         <h1>{title}</h1>
       </div>
       <div className="row">
-        <select
-          value={clientId}
-          onChange={(e) => switchClient(e.target.value)}
-          style={{ minWidth: 160 }}
-        >
-          <option value="all">All clients (default)</option>
-          {clients.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        {/* Client selector: only meaningful when this user can see more than
+            one client. A client portal login (viewer scoped to a single
+            client) has clients.length === 1, so the filter is hidden — they
+            can't and shouldn't switch away from their own client. */}
+        {clients.length > 1 && (
+          <select
+            value={clientId}
+            onChange={(e) => switchClient(e.target.value)}
+            style={{ minWidth: 160 }}
+          >
+            <option value="all">All clients (default)</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
         {/* D-01: ad-account filter, options from the AdAccount link rows. */}
         <select
           value={adAccountId}

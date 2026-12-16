@@ -138,19 +138,24 @@ export default function AdCreativesPage() {
 
         {/* Filters */}
         <div className="toolbar">
-          <div className="toolbar-group">
-            <label className="toolbar-label">Client</label>
-            <select
-              className="toolbar-select"
-              value={clientFilter}
-              onChange={(e) => { setClientFilter(e.target.value); setCampaignFilter(""); setLightbox(null); }}
-            >
-              <option value="">All clients</option>
-              {data?.clients.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-          </div>
+          {/* Client filter: only shown when this user can see more than one
+              client. A client portal login is scoped to a single client, so
+              the selector is hidden for them (nothing to switch between). */}
+          {data && data.clients.length > 1 && (
+            <div className="toolbar-group">
+              <label className="toolbar-label">Client</label>
+              <select
+                className="toolbar-select"
+                value={clientFilter}
+                onChange={(e) => { setClientFilter(e.target.value); setCampaignFilter(""); setLightbox(null); }}
+              >
+                <option value="">All clients</option>
+                {data?.clients.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="toolbar-group">
             <label className="toolbar-label">Creative Type</label>

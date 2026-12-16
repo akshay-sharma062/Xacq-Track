@@ -12,8 +12,12 @@ function encodeBase64(buffer: ArrayBuffer): string {
   return Buffer.from(buffer).toString("base64url");
 }
 
-function decodeBase64(str: string): ArrayBuffer {
-  return Buffer.from(str, "base64url").buffer;
+// NOTE: Buffer.from(.., "base64url") returns a view into a shared 8KB pool,
+// so `.buffer` is NOT the decoded bytes — it's the whole pool. We must slice
+// the exact length out with a Uint8Array view (byteOffset + length).
+function decodeBase64(str: string): Uint8Array {
+  const buf = Buffer.from(str, "base64url");
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
 }
 
 /**
