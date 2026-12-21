@@ -48,6 +48,12 @@ pnpm-debug.log*
 # local scratch / evidence files
 .tmp-*
 
+# local debug artifacts (curl cookie jar, empty tunnel yml, binary response, scratch ps1)
+cookies.txt
+response.bin
+quick-tunnel.yml
+scripts/_check-local.ps1
+
 # prisma migration lock (keep, but ignore local lock churn if needed)
 # (do NOT ignore prisma/migrations — commit real SQL there)
 

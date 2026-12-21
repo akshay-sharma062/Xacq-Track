@@ -34,6 +34,10 @@ export interface WSIntegration {
   lastError: string | null;
   createdAt: string;
   updatedAt: string;
+  // Populated by the admin listing page (not persisted columns):
+  clientName?: string;
+  eventLogsCount?: number;
+  webinarsCount?: number;
 }
 
 /** Event log entry for a WebSocket integration. */

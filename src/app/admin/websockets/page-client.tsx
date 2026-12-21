@@ -240,13 +240,26 @@ function EventLogsModal({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`/api/admin/websockets/${integration.id}/events?limit=50`)
-      .then((r) => r.json())
-      .then((data) => {
-        setEvents(data.events || []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    let alive = true;
+    function load() {
+      fetch(`/api/admin/websockets/${integration.id}/events?limit=50`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (!alive) return;
+          setEvents(data.events || []);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (alive) setLoading(false);
+        });
+    }
+    load();
+    // Live: new events appear while the modal is open, no close/reopen needed.
+    const t = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
   }, [integration.id]);
 
   return (
@@ -515,6 +528,14 @@ export default function WebSocketsClient({
       .then((data) => setList(data.integrations || []))
       .catch(() => {});
   }
+
+  // Live view: poll the integration list so the Events/Errors/Last Event
+  // columns and the status badge update without a manual page reload.
+  useEffect(() => {
+    const t = setInterval(refresh, 10000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div>
