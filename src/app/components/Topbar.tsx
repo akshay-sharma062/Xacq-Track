@@ -102,10 +102,9 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
         <h1>{title}</h1>
       </div>
       <div className="row">
-        {/* Client + ad-account switchers: workspace-wide filters, so they're
-            only for privileged (owner/admin) users. A client login is scoped
-            to their own client(s) — including a cross-client grant (2+
-            clients) — so it just views its own data and never switches. */}
+        {/* Client switcher: "which client am I viewing?" — a workspace-wide
+            filter, so only privileged (owner/admin) users see it. A client
+            login is scoped to its own client(s) and never switches. */}
         {isPrivileged && clients.length > 1 && (
           <select
             value={clientId}
@@ -120,21 +119,22 @@ function TopbarInner({ title, crumb }: { title: string; crumb?: string }) {
             ))}
           </select>
         )}
-        {isPrivileged && (
-          <select
-            value={adAccountId}
-            onChange={(e) => switchAdAccount(e.target.value)}
-            style={{ minWidth: 150 }}
-            title="Filter reports by Meta ad account"
-          >
-            <option value="">All ad accounts</option>
-            {adAccounts.map((a) => (
-              <option key={a.metaId} value={a.metaId}>
-                {a.name} ({a.currency})
-              </option>
-            ))}
-          </select>
-        )}
+        {/* Ad-account filter: always visible (options come from the session's
+            scoped AdAccount rows). A client login with 2 cross-client accounts
+            uses this to filter between them. */}
+        <select
+          value={adAccountId}
+          onChange={(e) => switchAdAccount(e.target.value)}
+          style={{ minWidth: 150 }}
+          title="Filter reports by Meta ad account"
+        >
+          <option value="">All ad accounts</option>
+          {adAccounts.map((a) => (
+            <option key={a.metaId} value={a.metaId}>
+              {a.name} ({a.currency})
+            </option>
+          ))}
+        </select>
         <div className="row" style={{ gap: 6 }}>
           <span className="badge accent">{me?.role ?? "…"}</span>
           <span className="muted" style={{ fontSize: 12 }}>

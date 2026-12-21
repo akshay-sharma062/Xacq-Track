@@ -30,6 +30,7 @@ export const GRANTABLE_TABS: TabDef[] = [
   { key: "tagmango-leads", label: "TagMango Leads", section: "Leads" },
   { key: "cashfree-leads", label: "CashFree Leads", section: "Leads" },
   { key: "lovable-leads", label: "Lovable Leads", section: "Leads" },
+  { key: "zoom-leads", label: "Zoom", section: "Leads" },
   { key: "ad-creatives", label: "Ad Creatives", section: "Meta Data" },
   { key: "import", label: "CSV import", section: "Data" },
   { key: "integrations", label: "Integrations hub", section: "Integrations" },

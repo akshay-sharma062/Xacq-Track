@@ -69,9 +69,12 @@ export const zoomAdapter: Adapter = {
 
   verify(_payload, headers, secret) {
     if (!secret) return true; // unsigned dev default
-    const provided = headers["x-zm-signature"];
+    let provided = headers["x-zm-signature"];
+    if (!provided) return false;
+    // Zoom prefixes the HMAC with "sha256=" — strip it before comparing.
+    if (provided.startsWith("sha256=")) provided = provided.slice(7);
     const rawBody = (headers as any).rawBody;
-    if (!provided || rawBody === undefined) return false;
+    if (rawBody === undefined) return false;
     const expected = hmacHex(secret, String(rawBody));
     return safeEqual(expected, provided);
   },

@@ -46,13 +46,14 @@ export function rehostInboundUrl(storedUrl: string, newBase: string): string | n
 }
 
 /**
- * Mask sensitive query parameters (conn, token, secret, key) in a URL so it
- * is safe to return to callers without exposing identifiers.
+ * Mask truly sensitive query parameters (token, secret, key) in a URL.
+ * `conn` is NOT masked — it is a routing ID the provider needs verbatim
+ * (e.g. Zoom Marketplace validates the full URL including conn).
  */
 export function maskUrl(url: string): string {
   try {
     const u = new URL(url);
-    for (const key of ["conn", "token", "secret", "key"]) {
+    for (const key of ["token", "secret", "key"]) {
       if (u.searchParams.has(key)) {
         const val = u.searchParams.get(key);
         if (val && val.length > 8) {

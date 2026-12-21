@@ -110,7 +110,9 @@ model Client {
   // D-13: multiple webhook connections + API keys (see the models below).
   apiKeys       ApiKey[]
   webhookEndpoints WebhookEndpoint[]
-
+  // D-35: WebSocket integrations (Zoom, etc.)
+  webSocketIntegrations WebSocketIntegration[]
+  zoomWebinars          ZoomWebinar[]
   // D-17 / Device Track: the client's tracking projects (a landing page being
   // tracked; nullable on TrackingProject — an unassigned project is valid).
   trackingProjects TrackingProject[]
@@ -1089,4 +1091,128 @@ model DeviceVisit {
 
   @@index([projectId, createdAt])
   @@index([visitorId])
+}
+
+// ---------------------------------------------------------------------------
+// D-35 — WebSocket Integration Module
+// ---------------------------------------------------------------------------
+// WebSocket-based integrations (Zoom, etc.) that maintain persistent
+// connections for real-time event delivery. Separate from HTTP webhooks.
+// ---------------------------------------------------------------------------
+
+// D-35: a configured WebSocket integration (one per provider per client).
+model WebSocketIntegration {
+  id              String   @id @default(cuid())
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id])
+  platform        String   // "zoom" | "future_provider"
+  name            String   // "TJW Zoom Webinar"
+  accountId       String?  // provider account id
+  status          String   @default("disconnected") // connected|connecting|disconnected|reconnecting|auth_failed|config_error
+  clientIdCred     String?  // Zoom: OAuth Client ID
+  clientSecretCred String?  // Zoom: OAuth Client Secret
+  accountIdCred    String?  // Zoom: Account ID
+  wsEndpoint       String?  // provider WS endpoint
+  subscriptionId   String?  // Zoom: event subscription ID
+  lastConnectedAt    DateTime?
+  lastDisconnectedAt DateTime?
+  lastEventAt        DateTime?
+  eventsTotal        Int     @default(0)
+  errorsTotal        Int     @default(0)
+  lastError          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  webinars    ZoomWebinar[]
+  eventLogs   WebSocketEventLog[]
+
+  @@unique([clientId, platform, name])
+  @@index([clientId, platform])
+  @@index([status])
+}
+
+// D-35: event log for WebSocket integrations.
+model WebSocketEventLog {
+  id            String   @id @default(cuid())
+  integrationId String
+  integration   WebSocketIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  eventType     String
+  rawPayload    String
+  processed     Boolean  @default(false)
+  error         String?
+  receivedAt    DateTime @default(now())
+
+  @@index([integrationId])
+  @@index([receivedAt])
+}
+
+// D-35: Zoom webinar metadata.
+model ZoomWebinar {
+  id              String   @id @default(cuid())
+  integrationId   String
+  integration     WebSocketIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id])
+  webinarId       String
+  topic           String
+  startTime       DateTime
+  endTime         DateTime?
+  status          String
+  registrantsCount Int     @default(0)
+  participantsCount Int    @default(0)
+  attendeesCount  Int      @default(0)
+  rawMeta         String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  participants ZoomParticipant[]
+  attendanceSessions ZoomAttendanceSession[]
+
+  @@unique([integrationId, webinarId])
+  @@index([clientId])
+  @@index([startTime])
+}
+
+// D-35: Zoom webinar participant.
+model ZoomParticipant {
+  id              String   @id @default(cuid())
+  webinarId       String
+  webinar         ZoomWebinar @relation(fields: [webinarId], references: [id], onDelete: Cascade)
+  clientId        String
+  participantId   String
+  name            String?
+  email           String?
+  joinTime        DateTime?
+  leaveTime       DateTime?
+  totalDuration   Int      @default(0)
+  rejoins         Int      @default(0)
+  status          String   @default("absent")
+  attendancePct   Float?
+  rawMeta         String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  sessions ZoomAttendanceSession[]
+
+  @@unique([webinarId, participantId])
+  @@index([clientId])
+  @@index([webinarId])
+}
+
+// D-35: individual join/leave session for a participant.
+model ZoomAttendanceSession {
+  id              String   @id @default(cuid())
+  participantId   String
+  participant     ZoomParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  webinarId       String
+  webinar         ZoomWebinar @relation(fields: [webinarId], references: [id], onDelete: Cascade)
+  clientId        String
+  joinedAt        DateTime
+  leftAt          DateTime?
+  durationSeconds Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  @@index([participantId])
+  @@index([webinarId])
+  @@index([clientId])
 }

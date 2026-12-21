@@ -63,6 +63,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       // Razorpay: x-razorpay-signature = HMAC-SHA256(secret, rawBody)
       const sig = createHmac("sha256", ep.endpointSecret).update(rawBody, "utf8").digest("hex");
       headers["x-razorpay-signature"] = sig;
+    } else if (ep.platform === "zoom") {
+      // Zoom: x-zm-signature = HMAC-SHA256(secret, rawBody) prefixed with sha256=
+      const sig = createHmac("sha256", ep.endpointSecret).update(rawBody, "utf8").digest("hex");
+      headers["x-zm-signature"] = `sha256=${sig}`;
     } else {
       // Generic header-based secret (flexifunnels/cosmofeed/tagmango when NOT D-18 unsigned).
       headers["x-webhook-secret"] = ep.endpointSecret;

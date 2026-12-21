@@ -26,6 +26,7 @@ const NAV: Item[] = [
   { href: "/tagmango-leads", label: "TagMango Leads", section: "Leads", tabKey: "tagmango-leads" },
   { href: "/cashfree-leads", label: "CashFree Leads", section: "Leads", tabKey: "cashfree-leads" },
   { href: "/lovable-leads", label: "Lovable Leads", section: "Leads", tabKey: "lovable-leads" },
+  { href: "/zoom-leads", label: "Zoom", section: "Leads", tabKey: "zoom-leads" },
 
   // ── Meta Data (section header; /meta page exists for pull + CAPI) ───
   { section: "Meta Data", label: "", href: "#" } as unknown as Item,
@@ -40,6 +41,7 @@ const NAV: Item[] = [
   { href: "/integrations", label: "Integrations hub", section: "Integrations", tabKey: "integrations" },
   { href: "/meta", label: "Meta pull + CAPI", section: "Integrations", tabKey: "meta" },
   { href: "/admin/integrations", label: "Webhooks & API keys", section: "Integrations", tabKey: "admin-integrations" },
+  { href: "/admin/websockets", label: "WebSocket Integrations", section: "Integrations", tabKey: "admin-websockets" },
 
   // ── IP Tracker (/device-track page exists) ──────────────────────────
   { section: "IP Tracker", label: "", href: "#" } as unknown as Item,

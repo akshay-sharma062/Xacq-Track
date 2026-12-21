@@ -110,6 +110,12 @@ type DashboardProps = {
   profile: ClientProfile | null;
   allClientNames: string[] | null;
   isAll: boolean;
+  /**
+   * True only for privileged owner/admin — they get a "switch to a single
+   * client" top-bar dropdown to pick a profile. A scoped client login has
+   * 2+ clients in scope but no switcher, so the hint tail drops out.
+   */
+  canSwitchClients?: boolean;
   rangeLabel: string;
   spendRange: SpendRangeInfo | null;
   kpi: Kpi;
@@ -138,6 +144,7 @@ export default function DashboardBody({
   profile,
   allClientNames,
   isAll,
+  canSwitchClients,
   rangeLabel,
   spendRange,
   kpi,
@@ -194,7 +201,8 @@ export default function DashboardBody({
         <div className="card mb animate-in" style={{ fontSize: 12, padding: "10px 12px" }}>
           <span className="badge accent">{allClientNames?.length ?? 0}</span>{" "}
           <span className="muted">
-            clients in this view: {allClientNames?.join(" · ") ?? "—"} — pick one in the top bar for its profile
+            {allClientNames?.length ?? 0} clients in this view: {allClientNames?.join(" · ") ?? "—"}
+            {canSwitchClients ? " — pick one in the top bar for its profile" : " — combined view"}
           </span>
         </div>
       ) : null}

@@ -148,11 +148,13 @@ export type Action =
   // (it's the tracker script's public endpoint), the ADMIN screens are.
   | "admin_tracker"
   // Backup: owner + admin can create/rotate/verify DB backups.
-  | "admin_backup";
+  | "admin_backup"
+  // D-35: manage WebSocket integrations (Zoom, etc.). owner + admin only.
+  | "admin_websocket";
 
 const MATRIX: Record<Role, Action[]> = {
-  owner: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup"],
-  admin: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup"],
+  owner: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup", "admin_websocket"],
+  admin: ["view", "view_phone", "export", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate", "send_capi", "pull_meta", "edit_settings", "delete_lead", "admin_integrations", "admin_tracker", "admin_backup", "admin_websocket"],
   media_buyer: ["view", "export", "send_capi", "pull_meta"],
   sales_rep: ["view", "view_phone", "assign_lead", "move_stage", "add_note", "add_task", "merge_duplicate"],
   viewer: ["view"], // read-only (client portal default, spec 5.10)

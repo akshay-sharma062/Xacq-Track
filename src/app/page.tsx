@@ -100,6 +100,7 @@ export default async function Dashboard({
         profile={profile}
         allClientNames={allClientNames}
         isAll={isAll}
+        canSwitchClients={s.role === "owner" || s.role === "admin"}
         rangeLabel={rangeLabel}
         spendRange={d.spendRange}
         kpi={k}

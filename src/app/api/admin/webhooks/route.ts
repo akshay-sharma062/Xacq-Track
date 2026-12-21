@@ -14,7 +14,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { gate, resolveClientSet } from "@/lib/api-utils";
-import { createWebhookEndpoint, isPlatform, currentWebhookHost, urlHost, maskUrl } from "@/lib/integrations";
+import { createWebhookEndpoint, isPlatform, currentWebhookHost, urlHost } from "@/lib/integrations";
+import { maskUrl } from "@/lib/webhookUrl";
 import { auditAction } from "@/lib/security";
 // D-18: which platforms run unsigned (can't send a secret header) — drives
 // the per-row "clear secret" affordance + the "plain webhook (no secret)" note.

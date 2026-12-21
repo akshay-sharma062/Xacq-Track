@@ -32,7 +32,8 @@
     "clean:test-data": "tsx scripts/clean-test-data.ts",
     "set-password": "tsx scripts/set-password.ts",
     "tunnel:point": "powershell -ExecutionPolicy Bypass -File scripts/point-tunnel.ps1",
-    "tunnel:start": "cloudflared tunnel --url http://localhost:3000"
+    "tunnel:start": "powershell -ExecutionPolicy Bypass -File scripts/start-quick-tunnel.ps1",
+    "tunnel:named": "powershell -ExecutionPolicy Bypass -File scripts/start-named-tunnel.ps1"
   },
   "engines": {
     "node": ">=22"
@@ -44,7 +45,8 @@
     "pg": "^8.23.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "recharts": "^2.15.0"
+    "recharts": "^2.15.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^22",

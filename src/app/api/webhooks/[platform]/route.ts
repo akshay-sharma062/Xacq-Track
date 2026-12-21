@@ -40,6 +40,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ plat
     }
     return NextResponse.json({ error: "verification failed" }, { status: 403 });
   }
+  // Zoom URL validation: Zoom sends a GET with ?validationToken=<token>
+  // during the "Validate the URL" step. Echo it back so the URL passes.
+  const zoomToken = req.nextUrl.searchParams.get("validationToken");
+  if (zoomToken) {
+    return NextResponse.json({ validationToken: zoomToken });
+  }
   // Anything else on GET is the "ping" some platforms send; acknowledge.
   return NextResponse.json({ ok: true });
 }
@@ -51,20 +57,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ pla
     return NextResponse.json({ error: `unknown platform '${platform}'` }, { status: 404 });
   }
 
-  // --- Zoom validationToken echo (must happen BEFORE any other parsing) ---
-  // Zoom sends { "validationToken": "<token>" } as a POST body during URL
-  // verification. We must echo it back verbatim with Content-Type: application/json
-  // so the URL passes validation (Zoom validates both the JSON body AND the CT header).
+  // Zoom URL validation — this MUST work even without client/conn params.
+  // Zoom sends { "validationToken": "..." } as a POST body during URL verification.
   const rawBody = await req.text();
   try {
     const parsed = JSON.parse(rawBody);
-    if (parsed.validationToken) {
-      return NextResponse.json({ validationToken: parsed.validationToken }, {
+    const zoomToken = parsed.validationToken
+      || (parsed.payload && parsed.payload.validationToken);
+    if (zoomToken) {
+      return new NextResponse(JSON.stringify({ validationToken: zoomToken }), {
         headers: { "Content-Type": "application/json" },
       });
     }
   } catch {
-    // not valid JSON — fall through to normal processing
+    // not JSON — fall through to normal processing
   }
 
   const clientParam = req.nextUrl.searchParams.get("client");
